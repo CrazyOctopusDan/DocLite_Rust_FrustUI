@@ -1,0 +1,27 @@
+[package]
+name = "doclite"
+version = "0.49.0-f"
+edition = "2024"
+
+[dependencies]
+frust = { package = "frust-ui", version = "=0.6.8", default-features = false }
+frust-markdown-editor = { version = "=0.5.0", default-features = false, features = ["syntect", "images"] }
+markdown-editor-core = "=0.2.0"
+mermaid-rust = { version = "=1.0.2", default-features = false, features = ["flowchart", "sequence"] }
+rfd = { version = "0.17", default-features = false }
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+
+# frust-markdown-editor 0.5.0 does not build against frust-core 0.6.8 as
+# published (`ImeState` gained a `keyboard_type` field); a one-line patch in
+# `vendor/frust-markdown-editor-0.5.0` fixes it.
+[patch.crates-io]
+frust-markdown-editor = { path = "../vendor/frust-markdown-editor-0.5.0" }
+markdown-editor-core = { path = "../vendor/markdown-editor-core-0.2.0" }
+frust-gpu = { path = "../vendor/frust-gpu-0.6.8" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

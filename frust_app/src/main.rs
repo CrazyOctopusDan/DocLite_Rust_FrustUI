@@ -1,0 +1,137 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! DocLite — FrustUI rebuild of the DocLite 0.47 Electron app.
+
+mod app;
+mod diff;
+mod export;
+mod formula;
+mod htmlmd;
+mod i18n;
+mod icons;
+mod markdown;
+mod mermaid;
+mod model;
+mod paste;
+mod renderers;
+mod theme;
+mod ui;
+mod win;
+
+use app::DocLite;
+use frust::{Decorations, DesktopConfig, DesktopIconData};
+
+/// Headless export used for verification and scripting:
+/// `doclite --export <html|print-html|docx|doc|rtf|txt|pdf> <input.md> [output]`.
+fn run_cli_export(args: &[String]) -> i32 {
+    let Some(kind) = args.first().map(|s| s.to_ascii_lowercase()) else {
+        eprintln!("usage: doclite --export <html|print-html|docx|doc|rtf|txt|pdf> <input.md> [output]");
+        return 2;
+    };
+    let Some(input) = args.get(1).map(std::path::PathBuf::from) else {
+        eprintln!("missing input file");
+        return 2;
+    };
+    let (info, text) = match export::read_document(&input) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("read failed: {e}");
+            return 1;
+        }
+    };
+    let doc = markdown::parse(&text);
+    let title = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "document".to_string());
+    let ext = match kind.as_str() {
+        "html" => "html",
+        "print-html" => "print.html",
+        "docx" => "docx",
+        "doc" | "rtf" => "doc",
+        "txt" => "txt",
+        "pdf" => "pdf",
+        other => {
+            eprintln!("unknown export kind: {other}");
+            return 2;
+        }
+    };
+    let output = args
+        .get(2)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| input.with_extension(ext));
+    let _ = info;
+    let result = match kind.as_str() {
+        "html" => std::fs::write(&output, export::standalone_html(&doc, &title)).map_err(|e| e.to_string()),
+        "print-html" => {
+            let page = model::PageSetup::default();
+            std::fs::write(&output, export::standalone_print_html(&doc, &title, &page)).map_err(|e| e.to_string())
+        }
+        "docx" => std::fs::write(&output, export::docx(&doc)).map_err(|e| e.to_string()),
+        "doc" | "rtf" => {
+            std::fs::write(&output, export::rtf(&doc).as_bytes()).map_err(|e| e.to_string())
+        }
+        "txt" => std::fs::write(&output, export::plain_text(&doc).as_bytes()).map_err(|e| e.to_string()),
+        "pdf" => {
+            let page = model::PageSetup::default();
+            let html = export::standalone_print_html(&doc, &title, &page);
+            export::export_pdf(&html, &output)
+        }
+        _ => unreachable!(),
+    };
+    match result {
+        Ok(()) => {
+            let size = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
+            println!("exported {} ({} bytes)", output.display(), size);
+            0
+        }
+        Err(e) => {
+            eprintln!("export failed: {e}");
+            1
+        }
+    }
+}
+
+fn load_icon() -> Option<DesktopIconData> {
+    let bytes = include_bytes!("../assets/doclite-256.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    DesktopIconData::from_rgba(img.into_raw(), w, h)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--export") {
+        std::process::exit(run_cli_export(&args[1..]));
+    }
+    // Pin DirectX 12 on Windows unless the operator explicitly overrides
+    // `WGPU_BACKEND`: wgpu's default adapter enumeration can land on a
+    // Vulkan/GL adapter that access-violates a few seconds after the first
+    // frame, so a plain double-click launch needs this pin.
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        // SAFETY: single-threaded, before the window/renderer threads start.
+        unsafe { std::env::set_var("WGPU_BACKEND", "dx12") };
+    }
+    // Menus, ribbon and dialogs use Microsoft YaHei Light; the rendered /
+    // preview document uses Microsoft YaHei (registered by the editor).
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+    if let Ok(bytes) = std::fs::read(format!("{windir}\\Fonts\\msyhl.ttc")) {
+        frust::register_app_fonts(bytes);
+    }
+    frust_markdown_editor::register_system_fonts();
+
+    let mut config = DesktopConfig::new()
+        .with_app_name("DocLite")
+        .with_app_id("com.doclite.frust")
+        .with_initial_size((1280.0, 720.0))
+        .with_min_size((760.0, 480.0))
+        .with_decorations(Decorations::None)
+        .with_persist_window_state(false);
+    if let Some(icon) = load_icon() {
+        config = config.with_window_icon(icon);
+    }
+    if let Err(error) = frust::run_desktop_config(DocLite, config) {
+        eprintln!("DocLite failed to start: {error:?}");
+    }
+}

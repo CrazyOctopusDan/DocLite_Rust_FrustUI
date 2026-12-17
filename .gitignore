@@ -1,0 +1,35 @@
+# --- build output ---
+app/target/
+target/
+frust_app/target/
+*.pdb
+*.ilk
+
+# --- reference crate sources used while migrating (not project code) ---
+_ref/
+
+# --- local editor / OS noise ---
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# --- harness & session state (not project source) ---
+capture/
+inbox/
+pinned/
+investigation.cany/
+build-activity.log
+craft.json
+feed.json
+usage.json
+
+# --- stray output from screenshot probes ---
+app/0
+app/shots/caret_dbg*.txt
+app/shots/nav_dbg.txt
+
+# --- local scratch documents opened while testing ---
+*.orig
+*.rej

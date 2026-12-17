@@ -1,0 +1,1572 @@
+//! DocLite — Word-style Markdown editor on FrustUI, rebuilt against the
+//! DocLite 0.47 (Electron) interface and feature set.
+//!
+//! `frust-ui` draws the shell (title bar with document tabs, ribbon, find
+//! bar, status bar, dialogs); the editable paper is `frust-markdown-editor`;
+//! Mermaid diagrams and LaTeX formulas are `BlockRenderer`s built on
+//! `mermaid-rust` and [`crate::formula`].
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use frust::Component;
+
+use crate::i18n::{Lang, detect_lang, t};
+use crate::model::{Dialog, Doc, DocMode, PageSetup, PasteMode, Popup, Tab};
+use crate::theme::Appearance;
+
+/// Divider ratio limits (percent of the workspace given to the primary pane),
+/// as in 0.47 (`clampSplit`).
+pub const MIN_SPLIT: f32 = 28.0;
+pub const MAX_SPLIT: f32 = 72.0;
+pub const DEFAULT_SPLIT: f32 = 50.0;
+pub const DEFAULT_COMPARE_SPLIT: f32 = 46.0;
+
+pub const ZOOM_MIN: f32 = 0.5;
+pub const ZOOM_MAX: f32 = 2.5;
+pub const ZOOM_STEP: f32 = 0.05;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SplitAxis {
+    Vertical,
+    Horizontal,
+}
+
+impl SplitAxis {
+    pub fn label(self, lang: Lang) -> &'static str {
+        match self {
+            SplitAxis::Vertical => t(lang, "垂直"),
+            SplitAxis::Horizontal => t(lang, "水平"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompareSide {
+    Source,
+    Render,
+}
+
+pub const APP_VERSION: &str = "0.49_f";
+
+pub const SAMPLE_DOC: &str = r#"
+# 欢迎使用小文 Doc Lite
+这是一款 **轻量、专注、Word 风格** 的 Markdown 编辑器。双击文字即可就地修改，选中文字后用功能区排版。
+## 快速体验
+- 标题：样式库切换 正文 / 标题 1–6
+- 列表：项目符号、编号，Tab 多级缩进
+- 对齐：左 / 居中 / 右 / 两端
+- 表格：插入菜单中选择行列与样式，光标在表格内会出现“表格工具”
+- 上下标：选中文字后点“上标 / 下标”，或直接输入 x^2^、H~2~O
+- 公式：支持行内 $E = mc^2$，也支持独立成行的公式块
+- 绘图：插入 Mermaid 代码块，渲染模式会直接显示图形
+> 文字修改只改变内容；Markdown 语法字符会自动转义，未修改的块保持原文不变。
+<!-- align:center -->
+这一段演示段落居中。
+| 功能 | 状态 | 说明 |
+| --- | :---: | --- |
+| 渲染与改字 | 已完成 | 双击块内编辑 |
+| 标题 / 列表 | 已完成 | Word 式入口 |
+| 表格 | 已完成 | GFM 表格 |
+## 公式与上下标
+质能方程：$E = mc^2$。水分子的化学式是 H~2~O，平方可以写成 x^2^。
+$$
+\int_{a}^{b} f(x)\,dx = F(b) - F(a)
+$$
+## Mermaid 绘图
+~~~mermaid
+graph TD
+  A[打开文档] --> B{内容是否完成?}
+  B -->|是| C[插入 Mermaid]
+  B -->|否| D[继续编辑]
+  C --> E[阅读 / 导出]
+~~~
+~~~ts
+// 示例代码块
+const editor = 'Doc Lite';
+~~~
+"#;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExportKind {
+    Docx,
+    Doc,
+    Pdf,
+    Txt,
+    Html,
+}
+
+pub struct FindState {
+    pub open: bool,
+    pub query: String,
+    pub replace: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub index: usize,
+}
+
+impl Default for FindState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            replace: String::new(),
+            case_sensitive: false,
+            whole_word: false,
+            index: 0,
+        }
+    }
+}
+
+/// An in-progress ribbon-group width drag.
+pub struct RibbonResize {
+    pub group: String,
+    pub width: f64,
+}
+
+pub const RIBBON_GROUP_MIN_WIDTH: f64 = 64.0;
+
+fn prefs_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("DocLite").join("prefs.txt")
+}
+
+fn load_prefs() -> (bool, HashMap<String, f64>) {
+    let mut collapsed = false;
+    let mut widths: HashMap<String, f64> = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(prefs_path()) else {
+        return (collapsed, widths);
+    };
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("ribbon_collapsed=") {
+            collapsed = v.trim() == "1";
+        } else if let Some(rest) = line.strip_prefix("group_width=")
+            && let Some((name, w)) = rest.split_once('\t')
+            && let Ok(w) = w.trim().parse::<f64>()
+            && w.is_finite()
+        {
+            widths.insert(name.to_string(), w.max(RIBBON_GROUP_MIN_WIDTH));
+        }
+    }
+    (collapsed, widths)
+}
+
+pub struct State {
+    pub docs: Vec<Doc>,
+    pub active: usize,
+    pub untitled_seq: usize,
+    pub tab: Tab,
+    pub appearance: Appearance,
+    pub lang: Lang,
+    pub page: PageSetup,
+    pub paginated: bool,
+    pub popup: Popup,
+    pub dialog: Option<Dialog>,
+    pub hover: Option<String>,
+    pub message: String,
+    pub find: FindState,
+    pub input1: String,
+    pub input2: String,
+    pub grid_pick: (usize, usize),
+    pub ribbon_collapsed: bool,
+    /// User-dragged ribbon group widths (keyed by group name, shared across
+    /// tabs) and the natural widths measured by the latest layout.
+    pub ribbon_group_widths: HashMap<String, f64>,
+    pub ribbon_group_natural: Rc<RefCell<HashMap<String, f64>>>,
+    pub ribbon_resize: Option<RibbonResize>,
+    pub ribbon_last_tab_click: Option<(Tab, Instant)>,
+    pub print: Option<frust_markdown_editor::EditorState>,
+    pub margin_fields: [String; 4],
+    pub paste_mode: crate::model::PasteMode,
+    /// The caret was inside a table during the previous frame (drives the
+    /// contextual "表格工具" ribbon tab).
+    pub was_in_table: bool,
+
+    // -- 0.47 split / compare / paste details ---------------------------------
+    /// View mode is global (0.47): switching tabs keeps the current mode.
+    pub view_mode: DocMode,
+    /// Non-compare split view: whether the secondary pane is shown.
+    pub split_open: bool,
+    /// Shared split axis for the non-compare split and the compare view.
+    pub split_axis: SplitAxis,
+    /// Primary pane share (percent, 28–72) of the non-compare split.
+    pub split_ratio: f32,
+    /// Primary pane share (percent, 28–72) of the compare view.
+    pub compare_split: f32,
+    /// Compare view: keep both panes scrolled together.
+    pub sync_scroll: bool,
+    /// Compare view: block-level diff highlighting (panes read-only).
+    pub diff_mode: bool,
+    /// Compare view right pane target; `None` follows the active document.
+    pub compare_target: Option<u64>,
+    /// Which compare pane the ribbon / Ctrl+wheel zoom acts on.
+    pub compare_side: CompareSide,
+    /// Independent compare-pane zooms.
+    pub compare_source_zoom: f32,
+    pub compare_render_zoom: f32,
+    /// The divider is being dragged right now.
+    pub divider_active: bool,
+    /// Scroll controllers for the diff lists (kept for sync scrolling).
+    pub diff_left: frust::ScrollController,
+    pub diff_right: frust::ScrollController,
+    pub next_doc_id: u64,
+    /// App badge / about icon (0.47 assets/icon-ui.png).
+    pub app_icon: Option<frust::ImageSource>,
+    /// Floating formula editor (click a rendered formula to open it).
+    pub formula_edit: Option<crate::model::FormulaDialog>,
+    /// Shared focus handle for the formula editor popup's LaTeX field.
+    pub formula_focus: frust::FocusHandle,
+}
+
+impl State {
+    pub fn active_index(&self) -> usize {
+        self.active.min(self.docs.len().saturating_sub(1))
+    }
+
+    pub fn doc(&self) -> &Doc {
+        &self.docs[self.active_index()]
+    }
+
+    pub fn doc_mut(&mut self) -> &mut Doc {
+        let i = self.active_index();
+        &mut self.docs[i]
+    }
+
+    pub fn tr(&self, zh: &'static str) -> String {
+        t(self.lang, zh).to_string()
+    }
+
+    pub fn set_message(&mut self, msg: impl Into<String>) {
+        self.message = msg.into();
+        self.find.index = 0;
+    }
+
+    pub fn apply_look(&mut self) {
+        for doc in &mut self.docs {
+            doc.apply_look(self.appearance, &self.page, self.paginated);
+        }
+        if let Some(p) = self.print.as_mut() {
+            p.set_style(crate::theme::editor_style(self.appearance));
+            p.set_paper(self.page.paper(true));
+        }
+        if self.view_mode == DocMode::Compare {
+            self.apply_compare_zoom();
+        }
+    }
+
+    // -- split / compare / paste mode (0.47 details) --------------------------
+
+    pub fn alloc_doc_id(&mut self) -> u64 {
+        let id = self.next_doc_id;
+        self.next_doc_id += 1;
+        id
+    }
+
+    /// Applies the global view mode to document `i` (creating / dropping the
+    /// compare mirror) and refreshes its look.
+    fn adopt_view_mode(&mut self, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        let (mode, appearance, page, paginated, paste, split_open) = (
+            self.view_mode,
+            self.appearance,
+            self.page,
+            self.paginated,
+            self.paste_mode,
+            self.split_open,
+        );
+        let doc = &mut self.docs[i];
+        let needs = doc.mode != mode || (mode == DocMode::Compare && doc.mirror.is_none());
+        if needs {
+            doc.set_mode(mode, appearance, &page, paginated);
+        }
+        doc.apply_look(appearance, &page, paginated);
+        if mode != DocMode::Compare && split_open {
+            doc.ensure_split_pane();
+            doc.apply_look(appearance, &page, paginated);
+            let z = doc.zoom;
+            if let Some(s) = doc.split.as_mut() {
+                s.set_zoom(z);
+            }
+        }
+        apply_paste_settings(doc, paste);
+    }
+
+    /// Brings mirror / split panes / diff read-only flags in line with the
+    /// current mode after a mode, tab or split change.
+    pub fn after_mode_change(&mut self) {
+        match self.view_mode {
+            DocMode::Compare => {
+                self.refresh_compare_mirror();
+                self.apply_compare_zoom();
+                self.apply_diff_readonly();
+            }
+            _ => {
+                if self.split_open {
+                    let (appearance, page, paginated, paste) = (
+                        self.appearance,
+                        self.page,
+                        self.paginated,
+                        self.paste_mode,
+                    );
+                    let doc = self.doc_mut();
+                    doc.ensure_split_pane();
+                    doc.apply_look(appearance, &page, paginated);
+                    let z = doc.zoom;
+                    if let Some(s) = doc.split.as_mut() {
+                        s.set_zoom(z);
+                    }
+                    apply_paste_settings(doc, paste);
+                }
+            }
+        }
+    }
+
+    /// Switches the active tab (also keeps the global view mode).
+    pub fn activate(&mut self, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        self.active = i;
+        self.was_in_table = false;
+        self.popup = Popup::None;
+        self.adopt_view_mode(i);
+        self.after_mode_change();
+    }
+
+    /// Index of the document shown in the compare view's right pane.
+    pub fn compare_target_index(&self) -> usize {
+        match self.compare_target {
+            Some(id) => self
+                .docs
+                .iter()
+                .position(|d| d.id == id)
+                .unwrap_or_else(|| self.active_index()),
+            None => self.active_index(),
+        }
+    }
+
+    /// Refreshes the compare mirror text from the selected right-hand
+    /// document (or the active document when "follow" is selected).
+    pub fn refresh_compare_mirror(&mut self) {
+        let ai = self.active_index();
+        if self.docs.get(ai).map(|d| d.mode != DocMode::Compare).unwrap_or(true) {
+            return;
+        }
+        let ti = self.compare_target_index();
+        let text = if ti == ai {
+            self.docs[ai].editor.markdown()
+        } else {
+            self.docs[ti].markdown()
+        };
+        self.docs[ai].set_mirror_text(&text);
+    }
+
+    pub fn apply_compare_zoom(&mut self) {
+        let ai = self.active_index();
+        let Some(doc) = self.docs.get_mut(ai) else {
+            return;
+        };
+        if doc.mode != DocMode::Compare {
+            return;
+        }
+        doc.editor.set_zoom(self.compare_source_zoom);
+        if let Some(m) = doc.mirror.as_mut() {
+            m.set_zoom(self.compare_render_zoom);
+        }
+    }
+
+    /// Diff mode makes both compare panes read-only (0.47).
+    pub fn apply_diff_readonly(&mut self) {
+        let ai = self.active_index();
+        let diff = self.view_mode == DocMode::Compare && self.diff_mode;
+        if let Some(doc) = self.docs.get_mut(ai) {
+            if doc.mode == DocMode::Compare {
+                doc.editor.set_read_only(diff);
+            }
+        }
+    }
+
+    /// Compare view scroll sync (0.47 `syncPanes`): copies the origin pane's
+    /// scroll fraction onto the other pane (editors only; the diff lists use
+    /// their own scroll controllers).
+    pub fn sync_compare_scroll(&mut self, from: CompareSide) {
+        if self.view_mode != DocMode::Compare || !self.sync_scroll || self.diff_mode {
+            return;
+        }
+        let ai = self.active_index();
+        let Some(doc) = self.docs.get_mut(ai) else {
+            return;
+        };
+        match from {
+            CompareSide::Source => {
+                let (_, max_s) = doc.editor.max_scroll();
+                if max_s <= 1.0 {
+                    return;
+                }
+                let frac = (doc.editor.scroll_y / max_s).clamp(0.0, 1.0);
+                if let Some(m) = doc.mirror.as_mut() {
+                    let (_, max_r) = m.max_scroll();
+                    if max_r > 1.0 {
+                        let x = m.scroll_x;
+                        let _ = m.set_scroll(x, frac * max_r);
+                    }
+                }
+            }
+            CompareSide::Render => {
+                let Some(m) = doc.mirror.as_ref() else {
+                    return;
+                };
+                let (_, max_r) = m.max_scroll();
+                if max_r <= 1.0 {
+                    return;
+                }
+                let frac = (m.scroll_y / max_r).clamp(0.0, 1.0);
+                let (_, max_s) = doc.editor.max_scroll();
+                if max_s > 1.0 {
+                    let x = doc.editor.scroll_x;
+                    let _ = doc.editor.set_scroll(x, frac * max_s);
+                }
+            }
+        }
+    }
+
+    pub fn set_compare_target(&mut self, target: Option<u64>) {
+        self.compare_target = target;
+        self.refresh_compare_mirror();
+    }
+
+    pub fn set_compare_side(&mut self, side: CompareSide) {
+        if self.compare_side != side {
+            self.compare_side = side;
+        }
+    }
+
+    /// Non-compare split toggle (disabled in compare mode).
+    pub fn toggle_split(&mut self) {
+        if self.view_mode == DocMode::Compare {
+            self.message = self.tr("对照模式始终分屏");
+            return;
+        }
+        self.split_open = !self.split_open;
+        self.after_mode_change();
+        self.message = self.tr(if self.split_open { "分屏" } else { "关闭分屏" });
+    }
+
+    /// Picks the shared split axis; in non-compare modes this also opens the
+    /// split (0.47 `chooseSplitAxis`).
+    pub fn choose_split_axis(&mut self, axis: SplitAxis) {
+        self.split_axis = axis;
+        if self.view_mode != DocMode::Compare {
+            if !self.split_open {
+                self.split_open = true;
+            }
+            self.after_mode_change();
+        }
+    }
+
+    pub fn toggle_sync_scroll(&mut self) {
+        if self.view_mode != DocMode::Compare {
+            self.message = self.tr("仅对照模式支持同步滚动");
+            return;
+        }
+        self.sync_scroll = !self.sync_scroll;
+        self.message = self.tr(if self.sync_scroll {
+            "已开启同步滚动"
+        } else {
+            "已关闭同步滚动"
+        });
+    }
+
+    pub fn toggle_diff_mode(&mut self) {
+        if self.view_mode != DocMode::Compare {
+            self.message = self.tr("仅对照模式支持差异高亮");
+            return;
+        }
+        self.diff_mode = !self.diff_mode;
+        self.apply_diff_readonly();
+        self.message = self.tr(if self.diff_mode {
+            "差异对比"
+        } else {
+            "源码对照"
+        });
+    }
+
+    /// True when the workspace shows two panes.
+    pub fn split_visible(&self) -> bool {
+        self.view_mode == DocMode::Compare || self.split_open
+    }
+
+    pub fn split_ratio(&self) -> f32 {
+        if self.view_mode == DocMode::Compare {
+            self.compare_split
+        } else {
+            self.split_ratio
+        }
+    }
+
+    /// Sets the divider ratio (clamped to 28–72) for the current layout.
+    pub fn set_split_ratio(&mut self, ratio: f32) {
+        let r = ratio.clamp(MIN_SPLIT, MAX_SPLIT);
+        if self.view_mode == DocMode::Compare {
+            self.compare_split = r;
+        } else {
+            self.split_ratio = r;
+        }
+    }
+
+    /// Double-clicking the divider resets it (46% compare, 50% split).
+    pub fn reset_split_ratio(&mut self) {
+        if self.view_mode == DocMode::Compare {
+            self.compare_split = DEFAULT_COMPARE_SPLIT;
+        } else {
+            self.split_ratio = DEFAULT_SPLIT;
+        }
+    }
+
+    pub fn set_paste_mode(&mut self, mode: PasteMode) {
+        self.paste_mode = mode;
+        self.popup = Popup::None;
+        for doc in &mut self.docs {
+            apply_paste_settings(doc, mode);
+        }
+        let label = match mode {
+            PasteMode::Rich => "保留格式",
+            PasteMode::Plain => "纯文本",
+            PasteMode::Markdown => "Markdown",
+            PasteMode::Image => "图片",
+        };
+        self.message = format!("{}: {}", t(self.lang, "粘贴模式"), t(self.lang, label));
+    }
+
+    /// Applies the image/paste settings (embedded images are only allowed in
+    /// the 图片 paste mode) to every document pane.
+    pub fn apply_paste_mode(&mut self) {
+        let mode = self.paste_mode;
+        for doc in &mut self.docs {
+            apply_paste_settings(doc, mode);
+        }
+    }
+
+    pub fn new_blank(&mut self) {
+        self.untitled_seq += 1;
+        let name = format!("{}{}.md", t(self.lang, "未命名"), self.untitled_seq);
+        let id = self.alloc_doc_id();
+        let mut doc = Doc::new(id, name, "");
+        doc.apply_look(self.appearance, &self.page, self.paginated);
+        self.docs.push(doc);
+        self.active = self.docs.len() - 1;
+        self.adopt_view_mode(self.active);
+        self.after_mode_change();
+        self.message = t(self.lang, "新建文档").to_string();
+    }
+
+    pub fn open_files(&mut self) {
+        let Some(paths) = rfd::FileDialog::new()
+            .add_filter("Markdown", &["md", "markdown", "txt"])
+            .pick_files()
+        else {
+            return;
+        };
+        for path in paths {
+            self.open_path(path);
+        }
+    }
+
+    pub fn open_path(&mut self, path: PathBuf) {
+        let (info, text) = match crate::export::read_document(&path) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.message = format!("{}: {err}", t(self.lang, "打开失败"));
+                return;
+            }
+        };
+        // Replace a pristine sample/blank tab, otherwise append (0.47 rule).
+        let single_pristine = self.docs.len() == 1
+            && !self.docs[0].is_dirty()
+            && self.docs[0].path.is_none();
+        let id = self.alloc_doc_id();
+        let mut doc = Doc::new(id, String::new(), &text);
+        doc.path = Some(path);
+        doc.meta = crate::model::FileMeta {
+            encoding: info.encoding,
+            bom: info.bom,
+            eol: info.eol,
+        };
+        doc.apply_look(self.appearance, &self.page, self.paginated);
+        doc.editor.mark_saved();
+        if single_pristine {
+            self.docs[0] = doc;
+            self.active = 0;
+        } else {
+            self.docs.push(doc);
+            self.active = self.docs.len() - 1;
+        }
+        self.adopt_view_mode(self.active);
+        self.after_mode_change();
+        self.message = t(self.lang, "已打开").to_string();
+    }
+
+    pub fn save(&mut self) -> bool {
+        let i = self.active;
+        if self.docs[i].path.is_none() {
+            return self.save_as();
+        }
+        self.save_index(i)
+    }
+
+    pub fn save_index(&mut self, i: usize) -> bool {
+        let Some(path) = self.docs[i].path.clone() else {
+            return self.save_as_index(i);
+        };
+        let text = self.docs[i].markdown();
+        let meta = self.docs[i].meta.clone();
+        match crate::export::write_document(&path, &text, &meta.encoding, meta.bom, &meta.eol) {
+            Ok(()) => {
+                self.docs[i].editor.mark_saved();
+                self.docs[i].dirty_override = false;
+                self.message = t(self.lang, "已保存").to_string();
+                true
+            }
+            Err(err) => {
+                self.message = format!("{}: {err}", t(self.lang, "保存失败"));
+                false
+            }
+        }
+    }
+
+    pub fn save_as(&mut self) -> bool {
+        let i = self.active;
+        self.save_as_index(i)
+    }
+
+    pub fn save_as_index(&mut self, i: usize) -> bool {
+        let name = self.docs[i].title(self.lang);
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Markdown", &["md", "markdown"])
+            .set_file_name(&name)
+            .save_file()
+        else {
+            return false;
+        };
+        let text = self.docs[i].markdown();
+        match std::fs::write(&path, text) {
+            Ok(()) => {
+                self.docs[i].path = Some(path);
+                self.docs[i].editor.mark_saved();
+                self.docs[i].dirty_override = false;
+                self.message = t(self.lang, "已保存").to_string();
+                true
+            }
+            Err(err) => {
+                self.message = format!("{}: {err}", t(self.lang, "保存失败"));
+                false
+            }
+        }
+    }
+
+    /// Closes tab `i` (after any save prompt was answered).
+    pub fn close_now(&mut self, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        self.docs.remove(i);
+        // A compare target that was just closed falls back to "follow".
+        if let Some(id) = self.compare_target {
+            if !self.docs.iter().any(|d| d.id == id) {
+                self.compare_target = None;
+            }
+        }
+        if self.docs.is_empty() {
+            self.untitled_seq += 1;
+            let name = format!("{}{}.md", t(self.lang, "未命名"), self.untitled_seq);
+            let id = self.alloc_doc_id();
+            let mut doc = Doc::new(id, name, "");
+            doc.apply_look(self.appearance, &self.page, self.paginated);
+            self.docs.push(doc);
+            self.active = 0;
+        } else if self.active >= self.docs.len() {
+            self.active = self.docs.len() - 1;
+        } else if i < self.active {
+            self.active -= 1;
+        }
+        self.adopt_view_mode(self.active);
+        self.after_mode_change();
+        self.message = t(self.lang, "已关闭").to_string();
+    }
+
+    pub fn request_close(&mut self, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        if self.docs[i].is_dirty() {
+            self.dialog = Some(Dialog::ConfirmClose(i));
+        } else {
+            self.close_now(i);
+        }
+    }
+
+    pub fn request_exit(&mut self) {
+        if self.docs.iter().any(|d| d.is_dirty()) {
+            self.dialog = Some(Dialog::ConfirmExit);
+        } else {
+            frust::push_window_command(frust::WindowCommand::RequestClose);
+        }
+    }
+
+    pub fn save_prefs(&self) {
+        let mut out = String::from("version=1\n");
+        out.push_str(&format!(
+            "ribbon_collapsed={}\n",
+            if self.ribbon_collapsed { 1 } else { 0 }
+        ));
+        let mut keys: Vec<&String> = self.ribbon_group_widths.keys().collect();
+        keys.sort();
+        for name in keys {
+            if let Some(w) = self.ribbon_group_widths.get(name) {
+                out.push_str(&format!("group_width={name}\t{w:.2}\n"));
+            }
+        }
+        let path = prefs_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, out);
+    }
+
+    pub fn toggle_ribbon_collapsed(&mut self) {
+        self.ribbon_collapsed = !self.ribbon_collapsed;
+        self.ribbon_last_tab_click = None;
+        self.save_prefs();
+    }
+
+    pub fn set_ribbon_collapsed(&mut self, collapsed: bool) {
+        if self.ribbon_collapsed != collapsed {
+            self.ribbon_collapsed = collapsed;
+            self.save_prefs();
+        }
+    }
+
+    /// Clicking a ribbon tab: expands a hidden ribbon first; a second click
+    /// on the same tab within the double-click window hides the ribbon.
+    pub fn activate_ribbon_tab(&mut self, tab: Tab) {
+        if self.ribbon_collapsed {
+            self.ribbon_collapsed = false;
+            self.ribbon_last_tab_click = None;
+            self.save_prefs();
+        } else {
+            let now = Instant::now();
+            let double = self.ribbon_last_tab_click.as_ref().is_some_and(|(t, at)| {
+                *t == tab && now.duration_since(*at) <= Duration::from_millis(350)
+            });
+            if double {
+                self.ribbon_collapsed = true;
+                self.ribbon_last_tab_click = None;
+                self.save_prefs();
+            } else {
+                self.ribbon_last_tab_click = Some((tab, now));
+            }
+        }
+        self.tab = tab;
+        self.popup = Popup::None;
+    }
+
+    pub fn finish_ribbon_resize(&mut self) {
+        if self.ribbon_resize.take().is_some() {
+            self.save_prefs();
+        }
+    }
+
+    pub fn cycle_appearance(&mut self) {
+        let order = Appearance::ORDER;
+        let pos = order
+            .iter()
+            .position(|a| *a == self.appearance)
+            .unwrap_or(0);
+        self.appearance = order[(pos + 1) % order.len()];
+        self.apply_theme();
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+        self.apply_theme();
+    }
+
+    pub fn apply_theme(&mut self) {
+        let dark = self.appearance.is_dark();
+        let mut theme = frust::Theme::neutral().with_brightness(if dark {
+            frust::Brightness::Dark
+        } else {
+            frust::Brightness::Light
+        });
+        // Menus, ribbon, tabs and dialogs use Microsoft YaHei Light, with
+        // Microsoft YaHei / Segoe UI as fallbacks, independent of theme
+        // brightness.
+        let family = frust::authoring::text::FontFamily::stack([
+            "Microsoft YaHei Light",
+            "Microsoft YaHei",
+            "Segoe UI",
+        ]);
+        {
+            let ts = &mut theme.type_scale;
+            macro_rules! set_ui_family {
+                ($($field:ident),* $(,)?) => {
+                    $(ts.$field.family = family.clone();)*
+                };
+            }
+            set_ui_family!(
+                display_large,
+                display_medium,
+                display_small,
+                headline_large,
+                headline_medium,
+                headline_small,
+                title_large,
+                title_medium,
+                title_small,
+                body_large,
+                body_medium,
+                body_small,
+                label_large,
+                label_medium,
+                label_small,
+                display_large_emphasized,
+                display_medium_emphasized,
+                display_small_emphasized,
+                headline_large_emphasized,
+                headline_medium_emphasized,
+                headline_small_emphasized,
+                title_large_emphasized,
+                title_medium_emphasized,
+                title_small_emphasized,
+                body_large_emphasized,
+                body_medium_emphasized,
+                body_small_emphasized,
+                label_large_emphasized,
+                label_medium_emphasized,
+                label_small_emphasized,
+            );
+        }
+        frust::set_app_theme(theme);
+        self.apply_look();
+    }
+
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+    }
+
+    pub fn set_doc_mode(&mut self, mode: DocMode) {
+        self.view_mode = mode;
+        let (appearance, page, paginated) = (self.appearance, self.page, self.paginated);
+        let ai = self.active_index();
+        if let Some(doc) = self.docs.get_mut(ai) {
+            doc.set_mode(mode, appearance, &page, paginated);
+            doc.apply_look(appearance, &page, paginated);
+        }
+        if self.tab == Tab::Table && mode != DocMode::Render {
+            self.tab = Tab::View;
+        }
+        self.after_mode_change();
+    }
+
+    /// Zoom shown in the ribbon for the active pane/document.
+    pub fn active_zoom(&self) -> f32 {
+        if self.view_mode == DocMode::Compare {
+            match self.compare_side {
+                CompareSide::Source => self.compare_source_zoom,
+                CompareSide::Render => self.compare_render_zoom,
+            }
+        } else {
+            self.doc().zoom
+        }
+    }
+
+    pub fn zoom_by(&mut self, delta: f32) {
+        let side = self.compare_side;
+        self.zoom_by_side(delta, side);
+    }
+
+    /// Zooms one compare pane (`side`) or the whole document in other modes.
+    pub fn zoom_by_side(&mut self, delta: f32, side: CompareSide) {
+        if self.view_mode == DocMode::Compare {
+            let cur = match side {
+                CompareSide::Source => self.compare_source_zoom,
+                CompareSide::Render => self.compare_render_zoom,
+            };
+            let z = (((cur * 100.0).round() + delta)
+                .clamp(ZOOM_MIN * 100.0, ZOOM_MAX * 100.0))
+                / 100.0;
+            match side {
+                CompareSide::Source => self.compare_source_zoom = z,
+                CompareSide::Render => self.compare_render_zoom = z,
+            }
+            self.compare_side = side;
+            self.apply_compare_zoom();
+            return;
+        }
+        let doc = self.doc_mut();
+        let z = (((doc.zoom * 100.0).round() + delta)
+            .clamp(ZOOM_MIN * 100.0, ZOOM_MAX * 100.0))
+            / 100.0;
+        doc.zoom = z;
+        doc.editor.set_zoom(z);
+        if let Some(m) = doc.mirror.as_mut() {
+            m.set_zoom(z);
+        }
+        if let Some(s) = doc.split.as_mut() {
+            s.set_zoom(z);
+        }
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let z = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        if self.view_mode == DocMode::Compare {
+            match self.compare_side {
+                CompareSide::Source => self.compare_source_zoom = z,
+                CompareSide::Render => self.compare_render_zoom = z,
+            }
+            self.apply_compare_zoom();
+            return;
+        }
+        let doc = self.doc_mut();
+        doc.zoom = z;
+        doc.editor.set_zoom(z);
+        if let Some(m) = doc.mirror.as_mut() {
+            m.set_zoom(z);
+        }
+        if let Some(s) = doc.split.as_mut() {
+            s.set_zoom(z);
+        }
+    }
+
+    pub fn toggle_paginated(&mut self) {
+        self.paginated = !self.paginated;
+        self.apply_look();
+    }
+
+    /// Opens the insert dialogs with their default text.
+    pub fn open_insert(&mut self, dialog: Dialog) {
+        match &dialog {
+            Dialog::InsertLink => {
+                self.input1.clear();
+            }
+            Dialog::InsertImage => {
+                self.input1.clear();
+                self.input2.clear();
+            }
+            Dialog::InsertMermaid => {
+                self.input1 = "graph TD\n    A[开始] --> B[结束]".to_string();
+            }
+            Dialog::InsertFormula => {
+                self.input1 = "E = mc^2".to_string();
+            }
+            Dialog::PageSetup => {
+                self.margin_fields = [
+                    fmt_mm(self.page.margin_top),
+                    fmt_mm(self.page.margin_right),
+                    fmt_mm(self.page.margin_bottom),
+                    fmt_mm(self.page.margin_left),
+                ];
+            }
+            _ => {}
+        }
+        self.dialog = Some(dialog);
+        self.popup = Popup::None;
+    }
+
+    pub fn open_print_preview(&mut self) {
+        let mut p = frust_markdown_editor::EditorState::with_markdown(&self.doc().markdown());
+        p.set_block_renderers(crate::renderers::all());
+        p.set_style(crate::theme::editor_style(Appearance::Light));
+        p.set_paper(self.page.paper(true));
+        p.set_zoom(0.72);
+        p.set_read_only(true);
+        p.mark_saved();
+        self.print = Some(p);
+        self.dialog = Some(Dialog::PrintPreview);
+    }
+
+    /// Exports the active document.
+    pub fn export_doc(&mut self, kind: ExportKind) {
+        let parsed = crate::markdown::parse(&self.doc().markdown());
+        let title = self.doc().title(self.lang);
+        let stem = self
+            .doc()
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "document".to_string());
+        let result: Result<PathBuf, String> = match kind {
+            ExportKind::Html => rfd::FileDialog::new()
+                .add_filter("HTML", &["html", "htm"])
+                .set_file_name(format!("{stem}.html"))
+                .save_file()
+                .ok_or_else(|| "cancelled".to_string())
+                .and_then(|path| {
+                    let html = crate::export::standalone_html(&parsed, &title);
+                    std::fs::write(&path, html).map_err(|e| e.to_string())?;
+                    Ok(path)
+                }),
+            ExportKind::Docx => rfd::FileDialog::new()
+                .add_filter("Word document", &["docx"])
+                .set_file_name(format!("{stem}.docx"))
+                .save_file()
+                .ok_or_else(|| "cancelled".to_string())
+                .and_then(|path| {
+                    let bytes = crate::export::docx(&parsed);
+                    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+                    Ok(path)
+                }),
+            ExportKind::Doc => rfd::FileDialog::new()
+                .add_filter("Word 97-2003", &["doc"])
+                .set_file_name(format!("{stem}.doc"))
+                .save_file()
+                .ok_or_else(|| "cancelled".to_string())
+                .and_then(|path| {
+                    let text = crate::export::rtf(&parsed);
+                    std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+                    Ok(path)
+                }),
+            ExportKind::Txt => rfd::FileDialog::new()
+                .add_filter("Plain text", &["txt"])
+                .set_file_name(format!("{stem}.txt"))
+                .save_file()
+                .ok_or_else(|| "cancelled".to_string())
+                .and_then(|path| {
+                    let text = crate::export::plain_text(&parsed);
+                    std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+                    Ok(path)
+                }),
+            ExportKind::Pdf => rfd::FileDialog::new()
+                .add_filter("PDF", &["pdf"])
+                .set_file_name(format!("{stem}.pdf"))
+                .save_file()
+                .ok_or_else(|| "cancelled".to_string())
+                .and_then(|path| {
+                    let html = crate::export::standalone_print_html(&parsed, &title, &self.page);
+                    crate::export::export_pdf(&html, &path)?;
+                    Ok(path)
+                }),
+        };
+        match result {
+            Ok(path) => {
+                self.message = format!(
+                    "{}: {}",
+                    t(self.lang, "已导出"),
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                );
+            }
+            Err(err) if err == "cancelled" => {}
+            Err(err) => self.message = err,
+        }
+        self.dialog = None;
+    }
+
+    /// Prints the document: PDF via Edge, then the system print verb.
+    pub fn print_doc(&mut self) {
+        let parsed = crate::markdown::parse(&self.doc().markdown());
+        let title = self.doc().title(self.lang);
+        let html = crate::export::standalone_print_html(&parsed, &title, &self.page);
+        let pdf = std::env::temp_dir().join("doclite_print.pdf");
+        match crate::export::export_pdf(&html, &pdf) {
+            Ok(()) => match crate::export::print_pdf(&pdf) {
+                Ok(()) => self.message = t(self.lang, "打印").to_string(),
+                Err(e) => self.message = e,
+            },
+            Err(e) => self.message = e,
+        }
+    }
+
+    // -- find & replace -----------------------------------------------------
+
+    pub fn find_matches(&self) -> Vec<usize> {
+        let text = self.doc().markdown();
+        find_matches(
+            &text,
+            &self.find.query,
+            self.find.case_sensitive,
+            self.find.whole_word,
+        )
+    }
+
+    pub fn replace_one(&mut self) {
+        let text = self.doc().markdown();
+        let matches = find_matches(
+            &text,
+            &self.find.query,
+            self.find.case_sensitive,
+            self.find.whole_word,
+        );
+        if matches.is_empty() {
+            self.message = t(self.lang, "未找到").to_string();
+            return;
+        }
+        let idx = self.find.index.min(matches.len() - 1);
+        let start = matches[idx];
+        let len = self.find.query.chars().count();
+        let start_byte = char_to_byte(&text, start);
+        let end_byte = char_to_byte(&text, start + len);
+        let mut out = String::with_capacity(text.len() + self.find.replace.len());
+        out.push_str(&text[..start_byte]);
+        out.push_str(&self.find.replace);
+        out.push_str(&text[end_byte..]);
+        self.write_replaced(out);
+        self.message = t(self.lang, "替换完成").to_string();
+    }
+
+    pub fn replace_all(&mut self) {
+        let text = self.doc().markdown();
+        let q = self.find.query.clone();
+        if q.is_empty() {
+            return;
+        }
+        let count = self
+            .find_matches()
+            .len();
+        if count == 0 {
+            self.message = t(self.lang, "未找到").to_string();
+            return;
+        }
+        // Rebuild through repeated first-match replacement to respect
+        // whole-word / case flags.
+        let mut out = text.clone();
+        let mut done = 0usize;
+        loop {
+            let m = find_matches(&out, &q, self.find.case_sensitive, self.find.whole_word);
+            if m.is_empty() || done > 5000 {
+                break;
+            }
+            let s = m[0];
+            let sb = char_to_byte(&out, s);
+            let eb = char_to_byte(&out, s + q.chars().count());
+            let mut next = String::with_capacity(out.len());
+            next.push_str(&out[..sb]);
+            next.push_str(&self.find.replace);
+            next.push_str(&out[eb..]);
+            out = next;
+            done += 1;
+            // avoid infinite loop when replacement contains the query
+            if self.find.replace.contains(&q) {
+                break;
+            }
+        }
+        self.write_replaced(out);
+        self.message = format!("{} × {done}", t(self.lang, "替换完成"));
+    }
+
+    fn write_replaced(&mut self, new_text: String) {
+        let doc = self.doc_mut();
+        doc.editor.set_markdown(&new_text);
+        doc.dirty_override = true;
+        doc.sync_mirror();
+        let reading = doc.mode == DocMode::Reading;
+        if let Some(s) = doc.split.as_mut() {
+            let (sx, sy) = (s.scroll_x, s.scroll_y);
+            s.set_markdown(&new_text);
+            s.set_read_only(reading);
+            let _ = s.set_scroll(sx, sy);
+        }
+    }
+
+    pub fn step_match(&mut self, forward: bool) {
+        let n = self.find_matches().len();
+        if n == 0 {
+            self.find.index = 0;
+            return;
+        }
+        let i = self.find.index.min(n - 1);
+        self.find.index = if forward { (i + 1) % n } else { (i + n - 1) % n };
+    }
+
+    pub fn toggle_find(&mut self) {
+        self.find.open = !self.find.open;
+        self.popup = Popup::None;
+    }
+
+    /// Applies the page-setup dialog fields (mm strings → `PageSetup`).
+    pub fn apply_page_setup(&mut self) {
+        let old = self.page;
+        let parse = |s: &str, fallback: f32| s.trim().parse::<f32>().ok().unwrap_or(fallback);
+        self.page.margin_top = parse(&self.margin_fields[0], old.margin_top);
+        self.page.margin_right = parse(&self.margin_fields[1], old.margin_right);
+        self.page.margin_bottom = parse(&self.margin_fields[2], old.margin_bottom);
+        self.page.margin_left = parse(&self.margin_fields[3], old.margin_left);
+        self.page = self.page.normalized();
+        self.margin_fields = [
+            fmt_mm(self.page.margin_top),
+            fmt_mm(self.page.margin_right),
+            fmt_mm(self.page.margin_bottom),
+            fmt_mm(self.page.margin_left),
+        ];
+        self.apply_look();
+    }
+
+    pub fn reset_page_setup(&mut self) {
+        self.page = PageSetup::default();
+        self.margin_fields = [
+            fmt_mm(self.page.margin_top),
+            fmt_mm(self.page.margin_right),
+            fmt_mm(self.page.margin_bottom),
+            fmt_mm(self.page.margin_left),
+        ];
+        self.apply_look();
+    }
+
+    /// Keeps the contextual 表格工具 tab in step with the caret.
+    pub fn sync_table_tab(&mut self) {
+        let doc = self.doc();
+        let in_table = doc.editor.formatting().table && doc.mode == DocMode::Render;
+        if in_table && !self.was_in_table && self.tab != Tab::Help {
+            self.tab = Tab::Table;
+        } else if !in_table && self.was_in_table && self.tab == Tab::Table {
+            self.tab = Tab::Home;
+        }
+        self.was_in_table = in_table;
+    }
+}
+
+pub fn fmt_mm(v: f32) -> String {
+    if (v - v.round()).abs() < 0.05 {
+        format!("{}", v.round() as i32)
+    } else {
+        format!("{v:.1}")
+    }
+}
+
+fn char_to_byte(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map(|(i, _)| i)
+        .unwrap_or(text.len())
+}
+
+/// Character-offset positions of `query` in `text`.
+pub fn find_matches(text: &str, query: &str, case_sensitive: bool, whole_word: bool) -> Vec<usize> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let hay: Vec<char> = if case_sensitive {
+        text.chars().collect()
+    } else {
+        text.to_lowercase().chars().collect()
+    };
+    let needle: Vec<char> = if case_sensitive {
+        query.chars().collect()
+    } else {
+        query.to_lowercase().chars().collect()
+    };
+    if needle.is_empty() || needle.len() > hay.len() {
+        return Vec::new();
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()] == needle[..] {
+            let before_ok = !whole_word
+                || i == 0
+                || !is_word(hay[i - 1]);
+            let after = i + needle.len();
+            let after_ok = !whole_word
+                || after >= hay.len()
+                || !is_word(hay[after]);
+            if before_ok && after_ok {
+                out.push(i);
+                i += needle.len();
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+pub fn char_count_without_whitespace(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// Embedded clipboard images are only accepted in the 图片 paste mode; all
+/// other modes keep the editor's image handling off so pasted text (HTML or
+/// plain) is handled by [`crate::paste`] / the editor's plain insertion.
+fn apply_paste_settings(doc: &mut Doc, mode: PasteMode) {
+    let make = || {
+        if mode == PasteMode::Image {
+            frust_markdown_editor::ImageSettings::embed()
+        } else {
+            frust_markdown_editor::ImageSettings::disabled()
+        }
+    };
+    doc.editor.set_image_settings(make());
+    if let Some(s) = doc.split.as_mut() {
+        s.set_image_settings(make());
+    }
+}
+
+/// A second demo document used by `DOCLITE_EXTRA=1` to exercise the compare
+/// view's target picker and diff highlighting (slightly different from
+/// [`SAMPLE_DOC`]: one block changed, one block added).
+pub const SAMPLE_DOC_B: &str = r#"
+# 欢迎使用小文 Doc Lite
+这是一款 **轻量、专注、Word 风格** 的 Markdown 编辑器。双击文字即可就地修改，选中文字后用功能区排版。
+## 快速体验
+- 标题：样式库切换 正文 / 标题 1–6
+- 列表：项目符号、编号，Tab 多级缩进
+- 对齐：左 / 居中 / 右 / 两端
+- 表格：插入菜单中选择行列与样式，光标在表格内会出现“表格工具”
+- 上下标：选中文字后点“上标 / 下标”，或直接输入 x^2^、H~2~O
+- 公式：支持行内 $E = mc^2$，也支持独立成行的公式块
+- 绘图：插入 Mermaid 代码块，渲染模式会直接显示图形
+> 文字修改只改变内容；Markdown 语法字符会自动转义，未修改的块保持原文不变。
+<!-- align:center -->
+这一段演示段落居中。
+| 功能 | 状态 | 说明 |
+| --- | :---: | --- |
+| 渲染与改字 | 已完成 | 双击块内编辑 |
+| 标题 / 列表 | 已完成 | Word 式入口 |
+| 表格 | 已完成 | GFM 表格 |
+## 公式与上下标
+质能方程：$E = mc^2$。水分子的化学式是 H~2~O，平方可以写成 x^2^。
+$$
+\int_{a}^{b} f(x)\,dx = F(b) - F(a)
+$$
+## Mermaid 绘图
+~~~mermaid
+graph TD
+  A[打开文档] --> B{内容是否完成?}
+  B -->|是| C[插入 Mermaid]
+  B -->|否| D[继续编辑]
+  C --> E[阅读 / 导出]
+~~~
+~~~ts
+// 示例代码块
+const editor = 'Doc Lite';
+~~~
+
+## 对照示例
+
+这一段仅出现在对照文档中，用来演示差异高亮。
+"#;
+
+/// `DOCLITE_*` environment hooks (the 0.47 screenshot / demo hooks):
+/// `DOCLITE_TAB`, `DOCLITE_MODE`, `DOCLITE_APPEARANCE`, `DOCLITE_PAGES`,
+/// `DOCLITE_DIALOG`, `DOCLITE_ZOOM`.
+fn apply_demo_hooks(state: &mut State) {
+    if let Ok(tab) = std::env::var("DOCLITE_TAB") {
+        state.tab = match tab.as_str() {
+            "insert" => Tab::Insert,
+            "view" => Tab::View,
+            "table" => Tab::Table,
+            "help" => Tab::Help,
+            _ => Tab::Home,
+        };
+    }
+    if let Ok(appearance) = std::env::var("DOCLITE_APPEARANCE") {
+        state.set_appearance(match appearance.as_str() {
+            "dark" => Appearance::Dark,
+            "eye" => Appearance::Eye,
+            "system" => Appearance::System,
+            _ => Appearance::Light,
+        });
+    }
+    if let Ok(v) = std::env::var("DOCLITE_PAGES") {
+        match v.as_str() {
+            "1" => state.paginated = true,
+            "0" => state.paginated = false,
+            _ => {}
+        }
+        state.apply_look();
+    }
+    if std::env::var("DOCLITE_EXTRA").map(|v| v == "1").unwrap_or(false) {
+        let id = state.alloc_doc_id();
+        let mut doc = Doc::new(id, "对照示例.md".to_string(), SAMPLE_DOC_B);
+        doc.apply_look(state.appearance, &state.page, state.paginated);
+        state.docs.push(doc);
+        let idx = state.docs.len() - 1;
+        state.adopt_view_mode(idx);
+        state.after_mode_change();
+    }
+    if let Ok(axis) = std::env::var("DOCLITE_AXIS") {
+        state.split_axis = if axis == "horizontal" {
+            SplitAxis::Horizontal
+        } else {
+            SplitAxis::Vertical
+        };
+    }
+    if let Ok(split) = std::env::var("DOCLITE_SPLIT") {
+        match split.as_str() {
+            "1" | "vertical" => state.split_open = true,
+            "horizontal" => {
+                state.split_open = true;
+                state.split_axis = SplitAxis::Horizontal;
+            }
+            "0" => state.split_open = false,
+            _ => {}
+        }
+        state.after_mode_change();
+    }
+    if std::env::var("DOCLITE_DIFF").map(|v| v == "1").unwrap_or(false) {
+        state.diff_mode = true;
+        state.apply_diff_readonly();
+    }
+    if let Ok(sync) = std::env::var("DOCLITE_SYNC") {
+        state.sync_scroll = sync != "0";
+    }
+    if let Ok(z) = std::env::var("DOCLITE_ZOOM_SOURCE") {
+        if let Ok(z) = z.parse::<f32>() {
+            state.compare_source_zoom = z.clamp(ZOOM_MIN, ZOOM_MAX);
+        }
+    }
+    if let Ok(z) = std::env::var("DOCLITE_ZOOM_RENDER") {
+        if let Ok(z) = z.parse::<f32>() {
+            state.compare_render_zoom = z.clamp(ZOOM_MIN, ZOOM_MAX);
+        }
+    }
+    state.apply_compare_zoom();
+    if let Ok(target) = std::env::var("DOCLITE_TARGET") {
+        if let Ok(idx) = target.parse::<usize>() {
+            if let Some(doc) = state.docs.get(idx) {
+                state.compare_target = Some(doc.id);
+            }
+            state.refresh_compare_mirror();
+        }
+    }
+    if let Ok(paste) = std::env::var("DOCLITE_PASTE") {
+        state.set_paste_mode(match paste.as_str() {
+            "plain" => PasteMode::Plain,
+            "markdown" | "md" => PasteMode::Markdown,
+            "image" | "img" => PasteMode::Image,
+            _ => PasteMode::Rich,
+        });
+    }
+    if let Ok(popup) = std::env::var("DOCLITE_POPUP") {
+        if popup == "paste" {
+            state.popup = Popup::PasteMode;
+        }
+    }
+    if let Ok(zoom) = std::env::var("DOCLITE_ZOOM") {
+        if let Ok(z) = zoom.parse::<f32>() {
+            state.set_zoom(z);
+        }
+    }
+    if let Ok(mode) = std::env::var("DOCLITE_MODE") {
+        match mode.as_str() {
+            "source" => state.set_doc_mode(DocMode::Source),
+            "compare" => state.set_doc_mode(DocMode::Compare),
+            "reading" => state.set_doc_mode(DocMode::Reading),
+            "render" => state.set_doc_mode(DocMode::Render),
+            _ => {}
+        }
+    }
+    if let Ok(dialog) = std::env::var("DOCLITE_DIALOG") {
+        match dialog.as_str() {
+            "about" => state.dialog = Some(Dialog::About),
+            "shortcuts" => state.dialog = Some(Dialog::Shortcuts),
+            "pagesetup" => state.open_insert(Dialog::PageSetup),
+            "export" => state.open_insert(Dialog::Export),
+            "mermaid" => state.open_insert(Dialog::InsertMermaid),
+            "formula" => state.open_insert(Dialog::InsertFormula),
+            "link" => state.open_insert(Dialog::InsertLink),
+            "preview" => state.open_print_preview(),
+            "find" => state.find.open = true,
+            _ => {}
+        }
+    }
+}
+
+pub struct DocLite;
+
+impl Component for DocLite {
+    type State = State;
+
+    fn init(&self) -> State {
+        let lang = detect_lang();
+        let (ribbon_collapsed, ribbon_group_widths) = load_prefs();
+        let mut state = State {
+            docs: Vec::new(),
+            active: 0,
+            untitled_seq: 0,
+            tab: Tab::Home,
+            appearance: Appearance::Light,
+            lang,
+            page: PageSetup::default(),
+            // 0.47 defaults: rendered view with paginated pages.
+            paginated: true,
+            popup: Popup::None,
+            dialog: None,
+            hover: None,
+            message: t(lang, "就绪").to_string(),
+            find: FindState::default(),
+            input1: String::new(),
+            input2: String::new(),
+            grid_pick: (2, 2),
+            ribbon_collapsed,
+            ribbon_group_widths,
+            ribbon_group_natural: Rc::new(RefCell::new(HashMap::new())),
+            ribbon_resize: None,
+            ribbon_last_tab_click: None,
+            print: None,
+            margin_fields: [
+                fmt_mm(25.4),
+                fmt_mm(25.4),
+                fmt_mm(25.4),
+                fmt_mm(25.4),
+            ],
+            paste_mode: crate::model::PasteMode::Rich,
+            was_in_table: false,
+            view_mode: DocMode::Render,
+            split_open: false,
+            split_axis: SplitAxis::Vertical,
+            split_ratio: DEFAULT_SPLIT,
+            compare_split: DEFAULT_COMPARE_SPLIT,
+            sync_scroll: true,
+            diff_mode: false,
+            compare_target: None,
+            compare_side: CompareSide::Source,
+            compare_source_zoom: 1.0,
+            compare_render_zoom: 1.0,
+            divider_active: false,
+            diff_left: frust::ScrollController::new(),
+            diff_right: frust::ScrollController::new(),
+            next_doc_id: 1,
+            app_icon: frust::ImageSource::decode(include_bytes!("../assets/doclite-256.png")).ok(),
+            formula_edit: None,
+            formula_focus: frust::FocusHandle::new(),
+        };
+        let sample_name = if lang.is_en() {
+            "Sample.md".to_string()
+        } else {
+            "示例.md".to_string()
+        };
+        let id = state.alloc_doc_id();
+        let mut doc = Doc::new(id, sample_name, SAMPLE_DOC);
+        doc.apply_look(state.appearance, &state.page, state.paginated);
+        state.docs.push(doc);
+        state.apply_paste_mode();
+        // Command-line file argument.
+        if let Some(arg) = std::env::args().nth(1) {
+            let path = PathBuf::from(arg);
+            if path.is_file() {
+                state.open_path(path);
+            }
+        }
+        apply_demo_hooks(&mut state);
+        // Install the Light-neutral theme with the Microsoft YaHei Light UI
+        // type scale before the first frame is built.
+        state.apply_theme();
+        state
+    }
+
+    fn build(&self, state: &mut State) -> impl frust::View<State> {
+        crate::ui::root(state)
+    }
+}

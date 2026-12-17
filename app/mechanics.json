@@ -1,0 +1,399 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "title bar height",
+      "group": "layout",
+      "value": 38,
+      "unit": "px",
+      "source": "styles.css:151"
+    },
+    {
+      "name": "ribbon tab row height",
+      "group": "layout",
+      "value": 32,
+      "unit": "px",
+      "source": "styles.css:486"
+    },
+    {
+      "name": "ribbon panel height",
+      "group": "layout",
+      "value": 78,
+      "unit": "px",
+      "source": "styles.css:635"
+    },
+    {
+      "name": "status bar height",
+      "group": "layout",
+      "value": 26,
+      "unit": "px",
+      "source": "styles.css:3017"
+    },
+    {
+      "name": "document tab height",
+      "group": "layout",
+      "value": 30,
+      "unit": "px",
+      "source": "styles.css:266"
+    },
+    {
+      "name": "ribbon button width",
+      "group": "layout",
+      "value": 48,
+      "unit": "px",
+      "source": "styles.css:899"
+    },
+    {
+      "name": "continuous paper width",
+      "group": "page",
+      "value": 820,
+      "unit": "px",
+      "source": "styles.css:1805"
+    },
+    {
+      "name": "paper top padding",
+      "group": "page",
+      "value": 72,
+      "unit": "px",
+      "source": "styles.css:1811"
+    },
+    {
+      "name": "paper side padding",
+      "group": "page",
+      "value": 88,
+      "unit": "px",
+      "source": "styles.css:1811"
+    },
+    {
+      "name": "A4 width",
+      "group": "page",
+      "value": 210,
+      "unit": "mm",
+      "source": "pageSetup.ts:50"
+    },
+    {
+      "name": "A4 height",
+      "group": "page",
+      "value": 297,
+      "unit": "mm",
+      "source": "pageSetup.ts:50"
+    },
+    {
+      "name": "A5 width",
+      "group": "page",
+      "value": 148,
+      "unit": "mm",
+      "source": "pageSetup.ts:51"
+    },
+    {
+      "name": "A5 height",
+      "group": "page",
+      "value": 210,
+      "unit": "mm",
+      "source": "pageSetup.ts:51"
+    },
+    {
+      "name": "Letter width",
+      "group": "page",
+      "value": 215.9,
+      "unit": "mm",
+      "source": "pageSetup.ts:52"
+    },
+    {
+      "name": "Letter height",
+      "group": "page",
+      "value": 279.4,
+      "unit": "mm",
+      "source": "pageSetup.ts:52"
+    },
+    {
+      "name": "default margin",
+      "group": "page",
+      "value": 25.4,
+      "unit": "mm",
+      "source": "pageSetup.ts:58"
+    },
+    {
+      "name": "mm to px",
+      "group": "page",
+      "value": 3.7795,
+      "unit": "px/mm",
+      "source": "pageSetup.ts:30"
+    },
+    {
+      "name": "page gap",
+      "group": "page",
+      "value": 22,
+      "unit": "px",
+      "source": "pageSetup.ts:33"
+    },
+    {
+      "name": "hidden gap band",
+      "group": "page",
+      "value": 3,
+      "unit": "mm",
+      "source": "pageSetup.ts:35"
+    },
+    {
+      "name": "page label bottom offset",
+      "group": "page",
+      "value": 30,
+      "unit": "px",
+      "source": "RenderPages.tsx:547"
+    },
+    {
+      "name": "hidden page label offset",
+      "group": "page",
+      "value": 12,
+      "unit": "px",
+      "source": "RenderPages.tsx:547"
+    },
+    {
+      "name": "body font size",
+      "group": "document",
+      "value": 15.5,
+      "unit": "px",
+      "source": "styles.css:2275"
+    },
+    {
+      "name": "body line height",
+      "group": "document",
+      "value": 1.72,
+      "unit": "line",
+      "source": "styles.css:2276"
+    },
+    {
+      "name": "heading 1 size",
+      "group": "document",
+      "value": 30,
+      "unit": "px",
+      "source": "styles.css:2292"
+    },
+    {
+      "name": "heading 2 size",
+      "group": "document",
+      "value": 23,
+      "unit": "px",
+      "source": "styles.css:2300"
+    },
+    {
+      "name": "heading 3 size",
+      "group": "document",
+      "value": 19,
+      "unit": "px",
+      "source": "styles.css:2307"
+    },
+    {
+      "name": "heading 4-6 size",
+      "group": "document",
+      "value": 16,
+      "unit": "px",
+      "source": "styles.css:2316"
+    },
+    {
+      "name": "paragraph bottom margin",
+      "group": "document",
+      "value": 13,
+      "unit": "px",
+      "source": "styles.css:2288"
+    },
+    {
+      "name": "list indent",
+      "group": "document",
+      "value": 30,
+      "unit": "px",
+      "source": "styles.css:2323"
+    },
+    {
+      "name": "quote border",
+      "group": "document",
+      "value": 3,
+      "unit": "px",
+      "source": "styles.css:2342"
+    },
+    {
+      "name": "code font size",
+      "group": "document",
+      "value": 12.5,
+      "unit": "px",
+      "source": "styles.css:2365"
+    },
+    {
+      "name": "code line height",
+      "group": "document",
+      "value": 1.6,
+      "unit": "line",
+      "source": "styles.css:2366"
+    },
+    {
+      "name": "table font size",
+      "group": "document",
+      "value": 14,
+      "unit": "px",
+      "source": "styles.css:2608"
+    },
+    {
+      "name": "table cell padding vertical",
+      "group": "document",
+      "value": 7,
+      "unit": "px",
+      "source": "styles.css:2615"
+    },
+    {
+      "name": "table cell padding horizontal",
+      "group": "document",
+      "value": 10,
+      "unit": "px",
+      "source": "styles.css:2615"
+    },
+    {
+      "name": "zoom minimum",
+      "group": "document",
+      "value": 50,
+      "unit": "%",
+      "source": "App.tsx:236"
+    },
+    {
+      "name": "zoom maximum",
+      "group": "document",
+      "value": 250,
+      "unit": "%",
+      "source": "App.tsx:236"
+    },
+    {
+      "name": "zoom step",
+      "group": "document",
+      "value": 5,
+      "unit": "%",
+      "source": "App.tsx:236"
+    },
+    {
+      "name": "compare split default",
+      "group": "layout",
+      "value": 46,
+      "unit": "%",
+      "source": "App.tsx:475"
+    },
+    {
+      "name": "compare split minimum",
+      "group": "layout",
+      "value": 28,
+      "unit": "%",
+      "source": "App.tsx:470"
+    },
+    {
+      "name": "compare split maximum",
+      "group": "layout",
+      "value": 72,
+      "unit": "%",
+      "source": "App.tsx:470"
+    },
+    {
+      "name": "window width",
+      "group": "layout",
+      "value": 1280,
+      "unit": "px",
+      "source": "src/main.rs; matches reference 1920 px at 1.5 DPR"
+    },
+    {
+      "name": "window height",
+      "group": "layout",
+      "value": 672,
+      "unit": "px",
+      "source": "src/main.rs; matches reference 1008 px at 1.5 DPR"
+    },
+    {
+      "name": "window minimum width",
+      "group": "layout",
+      "value": 960,
+      "unit": "px",
+      "source": "electron/main.js:188"
+    },
+    {
+      "name": "window minimum height",
+      "group": "layout",
+      "value": 640,
+      "unit": "px",
+      "source": "electron/main.js:189"
+    },
+    {
+      "name": "theme",
+      "group": "appearance",
+      "value": "light",
+      "source": "App.tsx:605"
+    },
+    {
+      "name": "pagination default",
+      "group": "page",
+      "value": false,
+      "source": "App.tsx:648"
+    },
+    {
+      "name": "default paste mode",
+      "group": "editing",
+      "value": "rich",
+      "source": "App.tsx:445"
+    },
+    {
+      "name": "language default",
+      "group": "localisation",
+      "value": "system",
+      "source": "i18n.ts:30"
+    },
+    {
+      "name": "find match cap",
+      "group": "find",
+      "value": 5000,
+      "source": "FindBar.tsx:9"
+    },
+    {
+      "name": "word count rule",
+      "group": "status",
+      "value": "CJK chars plus whitespace-separated words",
+      "source": "App.tsx:156"
+    },
+    {
+      "name": "chart label",
+      "group": "diagrams",
+      "value": "Mermaid 图 · 点击图形编辑",
+      "source": "mermaid.ts"
+    },
+    {
+      "name": "formula error label",
+      "group": "diagrams",
+      "value": "【公式语法错误，点击修正】",
+      "source": "styles.css:2446"
+    },
+    {
+      "name": "table metadata prefix",
+      "group": "tables",
+      "value": "<!-- doclite-table: ",
+      "source": "tableStyle.ts:75"
+    },
+    {
+      "name": "alignment metadata",
+      "group": "document",
+      "value": "<!-- align:center -->",
+      "source": "markdown.ts:579"
+    },
+    {
+      "name": "margin precision",
+      "group": "page",
+      "value": 0.1,
+      "unit": "mm",
+      "source": "dist/assets/index-BNBj8Eod.js @1298010 (_o: Math.round(v*10)/10)"
+    },
+    {
+      "name": "render editing",
+      "group": "editing",
+      "value": "inline WYSIWYG (double-click block)",
+      "source": "app/src/ui.rs inline_edit / paper_view"
+    },
+    {
+      "name": "compare scroll sync",
+      "group": "compare",
+      "value": true,
+      "source": "app/src/ui.rs draw_compare (proportional scroll sync both directions)"
+    }
+  ]
+}
