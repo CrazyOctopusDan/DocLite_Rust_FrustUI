@@ -182,11 +182,12 @@ fn style_active_border(pal: &Palette) -> Color {
     pal.style_active_border
 }
 
-/// Flat icon + caption ribbon button (48 × 52, 0.47 `.rbtn`).
+/// Compact ribbon icon button (32 × 32, 0.47 `.rbtn`): a 20 px line icon in a
+/// rounded square, highlighted with the pale-blue accent when active.
 #[allow(clippy::too_many_arguments)]
 fn icon_btn(
     icon: StrokedIconSource,
-    label: String,
+    _label: String,
     key: String,
     active: bool,
     enabled: bool,
@@ -210,15 +211,13 @@ fn icon_btn(
     } else {
         p.text
     };
-    let content = column()
-        .cross_axis(CrossAxisAlignment::Center)
-        .gap(2.0)
-        .child(any(frust::icon(icon).size(18.0).color(fg)))
-        .child(any(text(label).size(10.5).color(fg)));
-    let body = SizedBox(Some(48.0), Some(52.0)).child(
-        container(Align(Alignment::CENTER, content))
-            .fill(bg)
-            .radius(4.0),
+    let body = SizedBox(Some(32.0), Some(32.0)).child(
+        container(Align(
+            Alignment::new(0.0, -0.42),
+            frust::icon(icon).size(20.0).stroke_width(1.6).color(fg),
+        ))
+        .fill(bg)
+        .radius(4.0),
     );
     let btn = GestureDetector(body).on_tap(move |s: &mut State| {
         if enabled {
@@ -264,9 +263,9 @@ fn style_card(
         _ => 11.5,
     };
     let weight = if level == 0 {
-        FontWeight::MEDIUM
+        FontWeight::REGULAR
     } else {
-        FontWeight::BOLD
+        FontWeight::SEMI_BOLD
     };
     let em: f64 = label
         .chars()
@@ -280,7 +279,7 @@ fn style_card(
             }
         })
         .sum();
-    let width = (em * font_size as f64 + 16.0).max(54.0);
+    let width = (em * font_size as f64 + 15.5).max(if level == 0 { 54.0 } else { 50.0 });
     let body = SizedBox(Some(width), Some(44.0)).child(
         container(Align(
             Alignment::CENTER,
@@ -390,8 +389,14 @@ impl frust::authoring::Widget for RibbonGroupWidget {
         let natural = (child_size.width + 1.0).max(RIBBON_GROUP_MIN_WIDTH);
         self.natural.borrow_mut().insert(self.name.clone(), natural);
         let width = self.width.unwrap_or(natural).max(RIBBON_GROUP_MIN_WIDTH);
-        let height = 75.0_f64;
-        let y = ((height - child_size.height) / 2.0).max(0.0);
+        let height = 63.0_f64;
+        // 0.47 compact ribbon: 32 px buttons sit 5 px below the ribbon top;
+        // full-height children (the paste-mode cell) start at the top.
+        let y = if child_size.height >= height - 0.5 {
+            0.0
+        } else {
+            5.0
+        };
         self.child.set_origin(frust::kurbo::Point::new(0.0, y));
         let handle_bc = frust::authoring::BoxConstraints::tight(frust::kurbo::Size::new(6.0, height));
         let _ = self.handle.layout_child(ctx, &handle_bc);
@@ -418,15 +423,15 @@ impl frust::authoring::Widget for RibbonGroupWidget {
         self.child.paint_child(ctx, scene);
         scene.pop_clip();
         scene.fill_rect(
-            frust::kurbo::Point::new(origin.x + size.width - 1.0, origin.y),
-            frust::kurbo::Size::new(1.0, size.height),
+            frust::kurbo::Point::new(origin.x + size.width - 1.0, origin.y + 3.0),
+            frust::kurbo::Size::new(1.0, size.height - 3.0),
             self.border,
         );
         // Hover/drag accent bar on the right-edge hot zone (drawn here so it
         // tracks the border while the hit-test handle stays frozen mid-drag).
         scene.fill_rect(
-            frust::kurbo::Point::new(origin.x + size.width - 4.0, origin.y),
-            frust::kurbo::Size::new(2.0, size.height),
+            frust::kurbo::Point::new(origin.x + size.width - 4.0, origin.y + 3.0),
+            frust::kurbo::Size::new(2.0, size.height - 3.0),
             self.accent,
         );
         self.handle.paint_child(ctx, scene);
@@ -644,9 +649,10 @@ impl frust::authoring::Widget for RibbonScrollWidget {
     frust::authoring::visit_children!(child);
 }
 
-/// A ribbon group whose caption sits at the bottom (0.47 `.rgroup`:
-/// right border, padding 2px 7px 0, caption 10.5px). The right edge carries a
-/// 6 px drag handle that resizes the group live and persists its width.
+/// Compact ribbon group (0.47 `.rgroup`): white background, a 1 px right
+/// separator inset 3 px from the top, and buttons aligned 5 px below the top.
+/// The right edge carries a 6 px drag handle that resizes the group live and
+/// persists its width.
 fn group(
     state: &State,
     title: &str,
@@ -654,44 +660,20 @@ fn group(
     buttons: Vec<AnyView<State>>,
 ) -> AnyView<State> {
     let p = *pal;
-    let caption = t(state.lang, match title {
-        "剪贴板" => "剪贴板",
-        "编辑" => "编辑",
-        "查找" => "查找",
-        "字体" => "字体",
-        "段落" => "段落",
-        "样式" => "样式",
-        "模式" => "模式",
-        "页面" => "页面",
-        "分屏" => "分屏",
-        "显示" => "显示",
-        "输出" => "输出",
-        "缩放" => "缩放",
-        "插入" => "插入",
-        "帮助" => "帮助",
-        "版本" => "版本",
-        "表格" => "表格",
-        "行" => "行",
-        "列" => "列",
-        "对齐" => "对齐",
-        _ => "帮助",
-    });
-    let body = column()
+    let (pad_l, pad_r, gap, top_pad): (f64, f64, f64, f64) = match title {
+        "剪贴板" => (15.0, 7.0, 0.0, 0.0),
+        "编辑" => (9.0, 9.0, 6.0, 0.0),
+        "查找" => (8.0, 8.0, 1.0, 0.0),
+        "字体" => (6.0, 6.0, 1.0, 0.0),
+        "段落" => (7.5, 7.5, 2.0, 0.0),
+        "样式" => (9.0, 22.0, 6.0, 6.0),
+        _ => (7.0, 7.0, 2.0, 0.0),
+    };
+    let body = row()
         .cross_axis(CrossAxisAlignment::Center)
-        .gap(2.0)
-        .child(any(
-            row()
-                .cross_axis(CrossAxisAlignment::Center)
-                .gap(2.0)
-                .children(buttons),
-        ))
-        .child(any(
-            Padding(
-                inset(0.0, 0.0, 0.0, 4.0),
-                text(caption.to_string()).size(10.5).color(p.muted),
-            ),
-        ));
-    let content = any(Padding(inset(7.0, 0.0, 7.0, 0.0), body));
+        .gap(gap)
+        .children(buttons);
+    let content = any(Padding(inset(pad_l, top_pad, pad_r, 0.0), body));
 
     // Right-edge 6 px drag handle. Hover highlights the accent line; the
     // GestureDetector captures the pointer for the whole horizontal drag.
@@ -704,7 +686,7 @@ fn group(
     let accent = if active || hovered { p.accent } else { clear() };
     // Transparent hit area: the visible accent bar is painted by
     // RibbonGroupWidget at the live right edge.
-    let bar = SizedBox(Some(6.0), Some(75.0)).child(
+    let bar = SizedBox(Some(6.0), Some(63.0)).child(
         colored_box::<State>().fill(clear()).expand(),
     );
     let name = title.to_string();
@@ -906,7 +888,7 @@ fn title_bar(state: &State, pal: &Palette) -> AnyView<State> {
     let badge = Padding(inset(0.0, 0.0, 5.0, 0.0), badge);
 
     let left = Padding(
-        inset(10.0, 3.0, 4.0, 0.0),
+        inset(10.0, 2.0, 4.0, 0.0),
         row()
             .cross_axis(CrossAxisAlignment::Center)
             .gap(2.0)
@@ -916,7 +898,7 @@ fn title_bar(state: &State, pal: &Palette) -> AnyView<State> {
                 "打开",
                 "q-open".into(),
                 28.0,
-                17.0,
+                18.0,
                 hover,
                 pal,
                 |s| s.open_files(),
@@ -926,7 +908,7 @@ fn title_bar(state: &State, pal: &Palette) -> AnyView<State> {
                 "保存",
                 "q-save".into(),
                 28.0,
-                17.0,
+                18.0,
                 hover,
                 pal,
                 |s| {
@@ -942,7 +924,7 @@ fn title_bar(state: &State, pal: &Palette) -> AnyView<State> {
                 "撤销",
                 "q-undo".into(),
                 28.0,
-                17.0,
+                18.0,
                 hover,
                 pal,
                 |s| {
@@ -954,7 +936,7 @@ fn title_bar(state: &State, pal: &Palette) -> AnyView<State> {
                 "重做",
                 "q-redo".into(),
                 28.0,
-                17.0,
+                18.0,
                 hover,
                 pal,
                 |s| {
@@ -976,7 +958,7 @@ fn title_bar(state: &State, pal: &Palette) -> AnyView<State> {
             "外观",
             "q-appearance".into(),
             28.0,
-            17.0,
+            18.0,
             hover,
             pal,
             |s| s.cycle_appearance(),
@@ -991,7 +973,7 @@ fn title_bar(state: &State, pal: &Palette) -> AnyView<State> {
         row()
             .cross_axis(CrossAxisAlignment::Stretch)
             .child(any(left))
-            .flex(1, any(Padding(inset(6.0, 4.0, 2.0, 0.0), doc_tabs(state, &pal_c))))
+            .flex(1, any(Padding(inset(2.0, 5.0, 2.0, 0.0), doc_tabs(state, &pal_c))))
             .child(any(Align(Alignment::new(1.0, 0.0), right))),
     )
     .double_click_toggles_maximize(true);
@@ -999,7 +981,7 @@ fn title_bar(state: &State, pal: &Palette) -> AnyView<State> {
     any(
         column()
             .cross_axis(CrossAxisAlignment::Stretch)
-            .child(any(SizedBox(None, Some(38.0)).child(drag)))
+            .child(any(SizedBox(None, Some(36.0)).child(container(drag).fill(pal_c.panel)))) 
             .child(any(SizedBox(None, Some(1.0)).child(
                 colored_box::<State>().fill(pal.border).expand(),
             ))),
@@ -1015,7 +997,7 @@ fn win_button(
 ) -> AnyView<State> {
     let p = *pal;
     let bg = p.panel;
-    let view = SizedBox(Some(width), Some(38.0)).child(
+    let view = SizedBox(Some(width), Some(36.0)).child(
         container(
             GestureDetector(Align(
                 Alignment::CENTER,
@@ -1033,7 +1015,7 @@ fn close_button(pal: &Palette, hover: &Option<String>) -> AnyView<State> {
     let closing = is_hover(hover, "win-close");
     let bg = if closing { p.close_hover } else { p.panel };
     let fg = if closing { Color::WHITE } else { p.text };
-    let view = SizedBox(Some(46.0), Some(38.0)).child(
+    let view = SizedBox(Some(46.0), Some(36.0)).child(
         container(
             GestureDetector(Align(
                 Alignment::CENTER,
@@ -1063,19 +1045,13 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
         let title = doc.title(state.lang);
         let dirty = doc.is_dirty();
         let title_view = if active {
-            text(title).size(12.0).color(fg).weight(FontWeight::SEMI_BOLD)
+            text(title).size(11.5).color(fg).weight(FontWeight::MEDIUM)
         } else {
-            text(title).size(12.0).color(fg)
+            text(title).size(11.5).color(fg)
         };
-        let label = SizedBox(Some(104.0), None).child(
-            GestureDetector(Padding(
-                inset(6.0, 6.0, 2.0, 6.0),
-                title_view,
-            ))
-            .on_tap(move |s: &mut State| {
-                s.activate(i);
-            }),
-        );
+        let label = GestureDetector(title_view).on_tap(move |s: &mut State| {
+            s.activate(i);
+        });
         // File icon matches the 0.47 dom-tab-icon: accent when active, muted otherwise.
         let tab_icon = frust::icon(icons::FILE_TEXT)
             .size(14.0)
@@ -1083,8 +1059,8 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
             .color(if active { p.accent } else { p.muted });
         let mut tab_row = row()
             .cross_axis(CrossAxisAlignment::Center)
-            .gap(4.0)
-            .child(any(Padding(inset(5.0, 0.0, 0.0, 0.0), any(tab_icon))))
+            .gap(5.0)
+            .child(any(tab_icon))
             .child(any(label));
         if dirty {
             tab_row = tab_row.child(any(text("●".to_string()).size(7.0).color(p.dirty)));
@@ -1093,31 +1069,22 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
             icons::X,
             "关闭页签",
             format!("doctab-x-{i}"),
-            18.0,
-            12.0,
+            16.0,
+            10.0,
             hover,
             pal,
             move |s: &mut State| s.request_close(i),
         );
         tab_row = tab_row.child(any(close));
-        tabs.push(any(
-            container(tab_row)
-                .fill(bg)
-                .radius(6.0)
-                .border(if active { p.border } else { clear() }, 1.0),
-        ));
+        let inner = container(Align(
+            Alignment::CENTER,
+            Padding(inset(10.0, 3.0, 8.0, 0.0), tab_row),
+        ))
+        .fill(bg)
+        .radius(6.0)
+        .border(if active { p.border } else { clear() }, 1.0);
+        tabs.push(any(SizedBox(None, Some(31.0)).child(inner)));
     }
-
-    let plus = mini_btn(
-        icons::PLUS,
-        "新建",
-        "doctab-plus".into(),
-        26.0,
-        15.0,
-        hover,
-        pal,
-        |s| s.new_blank(),
-    );
 
     let new_menu_open = state.popup == Popup::NewTab;
     let new_menu: Option<AnyView<State>> = if new_menu_open {
@@ -1130,7 +1097,7 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
                     true,
                     hover,
                     pal,
-                    |s| s.new_blank(),
+                    |s: &mut State| s.new_blank(),
                 ),
                 menu_item(
                     t(state.lang, "打开文件").to_string(),
@@ -1139,7 +1106,7 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
                     true,
                     hover,
                     pal,
-                    |s| s.open_files(),
+                    |s: &mut State| s.open_files(),
                 ),
                 menu_item(
                     t(state.lang, "关闭当前页签").to_string(),
@@ -1148,7 +1115,7 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
                     true,
                     hover,
                     pal,
-                    |s| {
+                    |s: &mut State| {
                         let i = s.active;
                         s.request_close(i);
                     },
@@ -1160,38 +1127,52 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
     } else {
         None
     };
-    let more = overlay_portal(mini_btn(
-        icons::CHEVRON_DOWN,
-        "更多",
-        "doctab-more".into(),
-        26.0,
-        13.0,
-        hover,
-        pal,
-        |s: &mut State| {
+
+    let plus = any(SizedBox(Some(29.0), Some(24.0)).child(
+        container(GestureDetector(Align(
+            Alignment::CENTER,
+            frust::icon(icons::PLUS)
+                .size(15.0)
+                .stroke_width(2.0)
+                .color(p.muted),
+        ))
+        .on_tap(|s: &mut State| s.new_blank()))
+        .fill(clear()),
+    ));
+    let more_btn = any(SizedBox(Some(19.0), Some(24.0)).child(
+        container(GestureDetector(Align(
+            Alignment::CENTER,
+            frust::icon(icons::CHEVRON_DOWN)
+                .size(14.0)
+                .stroke_width(2.0)
+                .color(p.muted),
+        ))
+        .on_tap(|s: &mut State| {
             s.popup = if s.popup == Popup::NewTab {
                 Popup::None
             } else {
                 Popup::NewTab
             };
-        },
-    ))
-    .overlay(new_menu)
-    .placement(OverlayPlacement::on(OverlaySide::Bottom))
-    .on_outside_tap(|s: &mut State| {
-        if s.popup == Popup::NewTab {
-            s.popup = Popup::None;
-        }
-    })
-    .on_escape(|s: &mut State| s.popup = Popup::None);
+        }))
+        .fill(clear()),
+    ));
+    let more = overlay_portal(more_btn)
+        .overlay(new_menu)
+        .placement(OverlayPlacement::on(OverlaySide::Bottom))
+        .on_outside_tap(|s: &mut State| {
+            if s.popup == Popup::NewTab {
+                s.popup = Popup::None;
+            }
+        })
+        .on_escape(|s: &mut State| s.popup = Popup::None);
 
-    let action_divider = SizedBox(Some(1.0), Some(16.0)).child(
+    let action_divider = SizedBox(Some(1.0), Some(24.0)).child(
         colored_box::<State>().fill(p.border).expand(),
     );
     let actions = container(
         row()
             .cross_axis(CrossAxisAlignment::Center)
-            .child(any(plus))
+            .child(plus)
             .child(any(action_divider))
             .child(any(more)),
     )
@@ -1204,7 +1185,7 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
             .cross_axis(CrossAxisAlignment::Center)
             .gap(2.0)
             .children(tabs)
-            .child(any(Padding(inset(2.0, 0.0, 0.0, 2.0), actions))),
+            .child(any(Padding(inset(4.0, 0.0, 0.0, 0.0), actions))),
     )
 }
 
@@ -1239,9 +1220,9 @@ fn ribbon(state: &State, pal: &Palette) -> AnyView<State> {
             thumb: p.muted,
             reset_key: state.tab as u8,
         };
-        let content = Padding(inset(8.0, 3.0, 8.0, 0.0), strip);
+        let content = Padding(inset(0.0, 0.0, 0.0, 0.0), strip);
         let bg = any(colored_box::<State>().fill(p.panel).expand());
-        col = col.child(any(SizedBox(None, Some(78.0)).child(Stack((bg, any(content))))));
+        col = col.child(any(SizedBox(None, Some(63.0)).child(Stack((bg, any(content))))));
         col = col.child(any(SizedBox(None, Some(1.0)).child(
             colored_box::<State>().fill(p.border).expand(),
         )));
@@ -1268,7 +1249,7 @@ fn ribbon_tab_item(
         p.muted
     };
     let weight = if active {
-        FontWeight::SEMI_BOLD
+        FontWeight::MEDIUM
     } else {
         FontWeight::REGULAR
     };
@@ -1277,61 +1258,68 @@ fn ribbon_tab_item(
         .chars()
         .map(|c| if (c as u32) >= 0x2E80 { 1.0 } else { 0.56 })
         .sum();
-    let width = (em * 12.5 + 28.0).max(44.0);
+    let width = (em * 12.5 + 28.0).max(57.0);
     let content = container(
-        GestureDetector(Padding(
-            inset(14.0, 0.0, 14.0, 0.0),
-            Align(
-                Alignment::CENTER,
-                text(label).size(12.5).color(fg).weight(weight),
-            ),
-        ))
+        GestureDetector(SizedBox(Some(width), Some(29.0)).child(Align(
+            Alignment::CENTER,
+            text(label).size(12.5).color(fg).weight(weight),
+        )))
         .on_tap(move |s: &mut State| {
             s.activate_ribbon_tab(tab);
         }),
     )
-    .fill(if hov { p.hover } else { clear() })
-    .radius(5.0);
-    let underline = SizedBox(None, Some(2.5)).child(
-        colored_box::<State>()
-            .fill(if active { p.accent } else { clear() })
-            .expand(),
+    .fill(if hov && !active { p.hover } else { clear() })
+    .radius(4.0);
+    let underline = SizedBox(None, Some(2.0)).child(
+        Padding(
+            inset(1.0, 0.0, 1.0, 0.0),
+            colored_box::<State>()
+                .fill(if active { p.accent } else { clear() })
+                .expand(),
+        ),
     );
-    let tab_view = SizedBox(Some(width), Some(30.0)).child(
+    let tab_view = SizedBox(Some(width), Some(31.0)).child(
         column()
             .cross_axis(CrossAxisAlignment::Stretch)
-            .child(any(SizedBox(None, Some(27.5)).child(content)))
+            .child(any(content))
             .child(any(underline)),
     );
     hover_wrap(any(tab_view), key)
 }
-
 fn ribbon_tabs(state: &State, pal: &Palette) -> AnyView<State> {
     let hover = &state.hover;
     let p = *pal;
     let lang = state.lang;
 
-    // 文件 — the primary accent button with the file menu.
+    // 文件 — plain menu entry (no filled pill), matching 0.47's top menu row.
     let file_open = state.popup == Popup::File;
+    let file_hov = is_hover(hover, "rfile");
     let file_btn = container(
-        GestureDetector(Padding(
-            inset(10.0, 5.0, 12.0, 5.0),
-            row()
-                .cross_axis(CrossAxisAlignment::Center)
-                .gap(5.0)
-                .child(any(
-                    frust::icon(icons::MENU)
-                        .size(15.0)
-                        .stroke_width(2.4)
-                        .color(p.accent_fg),
-                ))
-                .child(any(
-                    text(t(lang, "文件").to_string())
-                        .size(12.5)
-                        .color(p.accent_fg)
-                        .weight(FontWeight::SEMI_BOLD),
-                )),
-        ))
+        GestureDetector(
+            SizedBox(Some(72.0), Some(31.0)).child(
+                Padding(
+                    inset(6.0, 0.0, 0.0, 3.0),
+                    Align(
+                        Alignment::new(-1.0, 0.0),
+                        row()
+                            .cross_axis(CrossAxisAlignment::Center)
+                            .gap(6.0)
+                            .child(any(
+                                frust::icon(icons::MENU)
+                                    .size(15.0)
+                                    .stroke_width(2.0)
+                                    .color(p.text),
+                            ))
+                            .child(any(
+                                text(t(lang, "文件").to_string())
+                                    .size(12.5)
+                                    .color(p.text)
+                                    .weight(FontWeight::MEDIUM),
+                            )),
+                    ),
+                ),
+            ),
+        )
         .on_tap(|s: &mut State| {
             s.popup = if s.popup == Popup::File {
                 Popup::None
@@ -1340,14 +1328,14 @@ fn ribbon_tabs(state: &State, pal: &Palette) -> AnyView<State> {
             };
         }),
     )
-    .fill(p.accent)
-    .radius(5.0);
+    .fill(if file_open || file_hov { p.hover } else { clear() })
+    .radius(4.0);
     let file_menu: Option<AnyView<State>> = if file_open {
         Some(file_menu(state, pal))
     } else {
         None
     };
-    let file_portal = overlay_portal(file_btn)
+    let file_portal = overlay_portal(hover_wrap(any(file_btn), "rfile".into()))
         .overlay(file_menu)
         .placement(OverlayPlacement::on(OverlaySide::Bottom))
         .on_outside_tap(|s: &mut State| {
@@ -1357,21 +1345,30 @@ fn ribbon_tabs(state: &State, pal: &Palette) -> AnyView<State> {
         })
         .on_escape(|s: &mut State| s.popup = Popup::None);
 
-    // Language picker.
+    // Language picker: 90 × 24 outlined pill, muted 12.5 px label.
     let lang_open = state.popup == Popup::Lang;
     let lang_btn = container(
-        GestureDetector(Padding(
-            inset(8.0, 3.0, 8.0, 3.0),
-            row()
-                .cross_axis(CrossAxisAlignment::Center)
-                .gap(4.0)
-                .child(any(
-                    text(lang.picker_label().to_string())
-                        .size(11.5)
-                        .color(p.muted),
-                ))
-                .child(any(frust::icon(icons::CHEVRON_DOWN).size(12.0).stroke_width(2.0).color(p.muted))),
-        ))
+        GestureDetector(
+            SizedBox(Some(90.0), Some(24.0)).child(
+                Padding(
+                    inset(10.0, 0.0, 9.0, 0.0),
+                    row()
+                        .cross_axis(CrossAxisAlignment::Center)
+                        .child(any(
+                            text(lang.picker_label().to_string())
+                                .size(11.0)
+                                .color(p.muted),
+                        ))
+                        .flex(1, filler(clear()))
+                        .child(any(
+                            frust::icon(icons::CHEVRON_DOWN)
+                                .size(12.0)
+                                .stroke_width(2.0)
+                                .color(p.muted),
+                        )),
+                ),
+            ),
+        )
         .on_tap(|s: &mut State| {
             s.popup = if s.popup == Popup::Lang {
                 Popup::None
@@ -1431,22 +1428,6 @@ fn ribbon_tabs(state: &State, pal: &Palette) -> AnyView<State> {
         })
         .on_escape(|s: &mut State| s.popup = Popup::None);
 
-    let collapsed = state.ribbon_collapsed;
-    let collapse_btn = mini_btn(
-        if collapsed {
-            icons::CHEVRON_DOWN
-        } else {
-            icons::CHEVRON_UP
-        },
-        "折叠",
-        "rtab-collapse".into(),
-        26.0,
-        15.0,
-        hover,
-        pal,
-        |s: &mut State| s.toggle_ribbon_collapsed(),
-    );
-
     let mut tabs_row: Vec<AnyView<State>> = vec![
         any(file_portal),
         ribbon_tab_item(state, pal, Tab::Home, "开始"),
@@ -1459,19 +1440,23 @@ fn ribbon_tabs(state: &State, pal: &Palette) -> AnyView<State> {
     tabs_row.push(ribbon_tab_item(state, pal, Tab::Help, "帮助"));
 
     let row_view = Padding(
-        inset(8.0, 0.0, 8.0, 0.0),
+        inset(12.0, 0.0, 8.0, 0.0),
         row()
             .cross_axis(CrossAxisAlignment::Center)
-            .gap(2.0)
             .children(tabs_row)
-            .flex(1, filler(clear()))
+            .child(any(SizedBox(Some(5.0), None)))
             .child(any(lang_portal))
-            .child(any(collapse_btn)),
+            .flex(1, filler(clear())),
     );
 
-    any(SizedBox(None, Some(32.0)).child(row_view))
+    any(
+        SizedBox(None, Some(31.0)).child(
+            container(row_view)
+                .fill(p.panel)
+                .expand(),
+        ),
+    )
 }
-
 fn file_menu(state: &State, pal: &Palette) -> AnyView<State> {
     let hover = &state.hover;
     let it = |zh: &'static str, sc: &str, key: &str, pal: &Palette, f: fn(&mut State)| {
@@ -1534,14 +1519,19 @@ fn home_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
     };
     let paste_btn = GestureDetector(SizedBox(Some(96.0), Some(26.0)).child(
         container(Padding(
-            inset(6.0, 0.0, 6.0, 0.0),
+            inset(12.0, 0.0, 2.5, 0.0),
             row()
                 .cross_axis(CrossAxisAlignment::Center)
                 .child(any(
-                    text(paste_label.to_string()).size(11.0).color(pal.text),
+                    text(paste_label.to_string()).size(10.5).color(pal.text),
                 ))
                 .flex(1, filler(clear()))
-                .child(any(frust::icon(icons::CHEVRON_DOWN).size(11.0).color(pal.muted))),
+                .child(any(
+                    frust::icon(icons::CHEVRON_DOWN)
+                        .size(16.0)
+                        .stroke_width(1.8)
+                        .color(pal.muted),
+                )),
         ))
         .fill(pal.panel)
         .radius(4.0)
@@ -1588,14 +1578,14 @@ fn home_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
             }
         })
         .on_escape(|s: &mut State| s.popup = Popup::None);
-    let paste_cell = SizedBox(Some(96.0), Some(58.0)).child(Align(
-        Alignment::CENTER,
+    let paste_cell = SizedBox(Some(96.0), Some(63.0)).child(Padding(
+        inset(0.0, 13.0, 0.0, 0.0),
         column()
-            .cross_axis(CrossAxisAlignment::Center)
-            .gap(3.0)
+            .cross_axis(CrossAxisAlignment::Start)
+            .gap(2.0)
             .child(any(
                 text(t(lang, "粘贴模式").to_string())
-                    .size(10.0)
+                    .size(10.5)
                     .color(pal.muted),
             ))
             .child(any(paste_portal)),
