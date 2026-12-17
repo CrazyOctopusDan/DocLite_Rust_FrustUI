@@ -77,6 +77,24 @@ fn en(zh: &str) -> Option<&'static str> {
         "撤销" => "Undo",
         "重做" => "Redo",
         "未命名" => "Untitled",
+        // ribbon right-click menu
+        "显示功能区" => "Show ribbon",
+        "显示功能区按钮名" => "Show command labels",
+        "显示功能分组名" => "Show group labels",
+        "功能区按钮居中" => "Center ribbon commands",
+        "功能区自动折叠" => "Auto-hide ribbon",
+        "锁定显示不自动折叠" => "Keep ribbon visible (no auto-hide)",
+        "布局方案" => "Layout",
+        "标准" => "Standard",
+        "紧凑" => "Compact",
+        "两行" => "Two-row",
+        "分组顺序" => "Group order",
+        "默认" => "Default",
+        "编辑优先" => "Edit first",
+        "样式优先" => "Styles first",
+        "右键功能区可再次打开设置会自动保存" => {
+            "Right-click the ribbon to reopen this menu. Settings are saved automatically."
+        }
         "示例" => "Sample",
         "切换外观" => "Switch appearance: Light → Dark → Eye care → System",
         "最小化" => "Minimize",

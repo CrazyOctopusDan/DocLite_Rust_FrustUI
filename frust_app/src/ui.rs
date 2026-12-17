@@ -15,8 +15,8 @@ use frust::{
 use frust_markdown_editor::{BlockKind, ColumnAlign, Command, Event, TextAlign, markdown_editor};
 
 use crate::app::{
-    APP_VERSION, CompareSide, ExportKind, MAX_SPLIT, MIN_SPLIT, RIBBON_GROUP_MIN_WIDTH,
-    RibbonResize, SplitAxis, State,
+    APP_VERSION, CompareSide, ExportKind, MAX_SPLIT, MIN_SPLIT, RIBBON_CAPTION_HEIGHT,
+    RIBBON_CONTENT_HEIGHT, RIBBON_GROUP_MIN_WIDTH, RibbonOptions, RibbonResize, SplitAxis, State,
 };
 use crate::i18n::{Lang, t};
 use crate::icons;
@@ -56,6 +56,24 @@ pub fn root(state: &mut State) -> impl View<State> {
         .child(any(status_bar(state, &pal)));
 
     let mut layers: Vec<AnyView<State>> = vec![any(main)];
+    if let Some((mx, my)) = state.ribbon_menu {
+        layers.push(any(
+            GestureDetector(
+                colored_box::<State>()
+                    .fill(Color::from_rgba8(0, 0, 0, 0))
+                    .expand(),
+            )
+            .on_tap(|s: &mut State| {
+                s.ribbon_menu = None;
+                s.hover = None;
+            }),
+        ));
+        layers.push(any(FloatingMenuAt {
+            x: mx,
+            y: my,
+            child: ribbon_context_menu(state, &pal),
+        }));
+    }
     if let Some(dialog) = state.dialog.clone() {
         layers.push(any(scrim(&pal)));
         layers.push(any(dialog_layer(state, &pal, dialog)));
@@ -182,12 +200,31 @@ fn style_active_border(pal: &Palette) -> Color {
     pal.style_active_border
 }
 
-/// Compact ribbon icon button (32 × 32, 0.47 `.rbtn`): a 20 px line icon in a
-/// rounded square, highlighted with the pale-blue accent when active.
+/// Rough advance width of shell text (Microsoft YaHei Light): enough to size
+/// command cells and style chips without asking the text engine first.
+fn text_em(s: &str) -> f64 {
+    s.chars()
+        .map(|c| {
+            if (c as u32) >= 0x2E80 {
+                1.0
+            } else if c == ' ' {
+                0.32
+            } else {
+                0.58
+            }
+        })
+        .sum()
+}
+
+/// Compact ribbon icon button (0.47 `.rbtn`). The default variant is the
+/// 32 × 32 icon-only cell from the reference screenshot; the right-click menu
+/// can turn on command labels (`show_labels`) or switch to compact / two-row
+/// density, in which case the cell adapts its footprint and label placement.
 #[allow(clippy::too_many_arguments)]
 fn icon_btn(
+    opts: RibbonOptions,
     icon: StrokedIconSource,
-    _label: String,
+    label: String,
     key: String,
     active: bool,
     enabled: bool,
@@ -211,14 +248,66 @@ fn icon_btn(
     } else {
         p.text
     };
-    let body = SizedBox(Some(32.0), Some(32.0)).child(
-        container(Align(
-            Alignment::new(0.0, -0.42),
-            frust::icon(icon).size(20.0).stroke_width(1.6).color(fg),
+
+    let body: AnyView<State> = if opts.show_labels && opts.two_row {
+        // Two-row layout with labels: a compact horizontal command cell.
+        let fs: f32 = 10.0;
+        let w = (14.0 + 4.0 + text_em(&label) * fs as f64 + 10.0).max(46.0);
+        let inner = row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(4.0)
+            .child(any(
+                frust::icon(icon).size(14.0).stroke_width(1.6).color(fg),
+            ))
+            .child(any(text(label).size(fs).color(fg)));
+        any(SizedBox(Some(w), Some(24.0)).child(
+            container(Align(Alignment::CENTER, inner))
+                .fill(bg)
+                .radius(4.0),
         ))
-        .fill(bg)
-        .radius(4.0),
-    );
+    } else if opts.show_labels {
+        // Stacked icon + caption cell.
+        let (fs, icon_px, h, min_w): (f32, f64, f64, f64) = if opts.compact {
+            (9.5, 14.0, 38.0, 32.0)
+        } else {
+            (10.5, 17.0, 46.0, 40.0)
+        };
+        let w = (text_em(&label) * fs as f64 + 12.0).max(min_w);
+        let inner = column()
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(1.0)
+            .child(any(
+                frust::icon(icon)
+                    .size(icon_px)
+                    .stroke_width(1.6)
+                    .color(fg),
+            ))
+            .child(any(text(label).size(fs).color(fg)));
+        any(SizedBox(Some(w), Some(h)).child(
+            container(Align(Alignment::new(0.0, -0.12), inner))
+                .fill(bg)
+                .radius(4.0),
+        ))
+    } else {
+        let (cell, icon_px, stroke, center_y) = if opts.compact {
+            (26.0, 15.0, 1.5, 0.0)
+        } else if opts.two_row {
+            (28.0, 16.0, 1.5, 0.0)
+        } else {
+            (32.0, 20.0, 1.6, -0.42)
+        };
+        any(SizedBox(Some(cell), Some(cell)).child(
+            container(Align(
+                Alignment::new(0.0, center_y),
+                frust::icon(icon)
+                    .size(icon_px)
+                    .stroke_width(stroke)
+                    .color(fg),
+            ))
+            .fill(bg)
+            .radius(4.0),
+        ))
+    };
     let btn = GestureDetector(body).on_tap(move |s: &mut State| {
         if enabled {
             on_press(s);
@@ -228,8 +317,15 @@ fn icon_btn(
 }
 
 /// Style-gallery card (正文 / 标题 1–6), matching 0.47 `.style-card`.
+/// The standard variant is the 44 px card from the reference screenshot; the
+/// optional compact/two-row variants shrink it to 30/26 px so the styles group
+/// can reflow to two rows when its width is dragged narrower.
 #[allow(clippy::too_many_arguments)]
 fn style_card(
+    _opts: RibbonOptions,
+    compact: bool,
+    two_row: bool,
+    width_override: Option<f64>,
     label: String,
     key: String,
     active: bool,
@@ -253,59 +349,390 @@ fn style_card(
     } else {
         clear()
     };
-    let font_size: f32 = match level {
-        1 => 15.0,
-        2 => 14.0,
-        3 => 13.5,
-        4 => 13.0,
-        5 => 12.5,
-        6 => 12.0,
-        _ => 11.5,
+    let em = text_em(&label);
+    let dense = compact || two_row || width_override.is_some();
+    let (font_size, height, pad_x) : (f32, f64, f64) = if !dense {
+        let fs = match level {
+            1 => 15.0,
+            2 => 14.0,
+            3 => 13.5,
+            4 => 13.0,
+            5 => 12.5,
+            6 => 12.0,
+            _ => 11.5,
+        };
+        (fs, 44.0, 15.5)
+    } else {
+        let base: f32 = if two_row {
+            match level {
+                1 => 12.8,
+                2 => 12.2,
+                3 => 11.8,
+                4 => 11.4,
+                5 => 11.0,
+                6 => 10.6,
+                _ => 9.8,
+            }
+        } else {
+            match level {
+                1 => 13.3,
+                2 => 12.7,
+                3 => 12.2,
+                4 => 11.8,
+                5 => 11.4,
+                6 => 11.0,
+                _ => 10.5,
+            }
+        };
+        let fs = if let Some(w) = width_override {
+            let fit = ((w - 7.0) / em.max(0.4)) as f32;
+            base.min(fit).max(8.2)
+        } else {
+            base
+        };
+        (fs, if two_row { 26.0 } else { 30.0 }, if two_row { 8.0 } else { 10.0 })
+    };
+    let width = if let Some(w) = width_override {
+        w.max(24.0)
+    } else if !dense {
+        (em * font_size as f64 + pad_x).max(if level == 0 { 54.0 } else { 50.0 })
+    } else {
+        (em * font_size as f64 + pad_x).max(if level == 0 {
+            if two_row { 38.0 } else { 42.0 }
+        } else if two_row {
+            36.0
+        } else {
+            40.0
+        })
     };
     let weight = if level == 0 {
         FontWeight::REGULAR
     } else {
         FontWeight::SEMI_BOLD
     };
-    let em: f64 = label
-        .chars()
-        .map(|c| {
-            if (c as u32) >= 0x2E80 {
-                1.0
-            } else if c == ' ' {
-                0.32
-            } else {
-                0.58
-            }
-        })
-        .sum();
-    let width = (em * font_size as f64 + 15.5).max(if level == 0 { 54.0 } else { 50.0 });
-    let body = SizedBox(Some(width), Some(44.0)).child(
+    let body = SizedBox(Some(width), Some(height)).child(
         container(Align(
             Alignment::CENTER,
             text(label).size(font_size).color(fg).weight(weight),
         ))
         .fill(bg)
         .radius(3.0)
-        .border(border, if active { 2.0 } else { 1.0 }),
+        .border(border, if active { if dense { 1.5 } else { 2.0 } } else { 1.0 }),
     );
     let btn = GestureDetector(body).on_tap(on_press);
     hover_wrap(any(btn), key)
 }
 
+/// Adaptive single-row / two-row flow used inside a ribbon group. It lays its
+/// buttons out in one row at the natural width; when the group is dragged
+/// narrower than that (or "两行" is selected) it greedily wraps them into at
+/// most two rows that still fit the 63 px ribbon content height. The minimum
+/// width required for the two-row form is published to `min_widths` so the
+/// group's resize handle cannot shrink past a layout that would clip buttons.
+struct AdaptiveRow<State: 'static> {
+    children: Vec<AnyView<State>>,
+    gap: f64,
+    pad_l: f64,
+    pad_r: f64,
+    top_pad: f64,
+    force_two_row: bool,
+    center_rows: bool,
+    group: String,
+    min_widths: Rc<RefCell<HashMap<String, f64>>>,
+}
+
+struct AdaptiveRowWidget {
+    children: Vec<frust::authoring::ChildPod>,
+    gap: f64,
+    pad_l: f64,
+    pad_r: f64,
+    top_pad: f64,
+    force_two_row: bool,
+    center_rows: bool,
+    group: String,
+    min_widths: Rc<RefCell<HashMap<String, f64>>>,
+}
+
+impl<State: 'static> frust::View<State> for AdaptiveRow<State> {
+    type Element = AdaptiveRowWidget;
+
+    fn build(&self, ctx: &mut frust::authoring::BuildCtx<'_>) -> AdaptiveRowWidget {
+        AdaptiveRowWidget {
+            children: self
+                .children
+                .iter()
+                .map(|v| frust::authoring::build_child(v, ctx))
+                .collect(),
+            gap: self.gap,
+            pad_l: self.pad_l,
+            pad_r: self.pad_r,
+            top_pad: self.top_pad,
+            force_two_row: self.force_two_row,
+            center_rows: self.center_rows,
+            group: self.group.clone(),
+            min_widths: self.min_widths.clone(),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut AdaptiveRowWidget,
+        ctx: &mut frust::authoring::BuildCtx<'_>,
+    ) -> frust::authoring::ChangeFlags {
+        let mut flags = frust::authoring::ChangeFlags::NONE;
+        if (prev.gap - self.gap).abs() > 0.001
+            || (prev.pad_l - self.pad_l).abs() > 0.001
+            || (prev.pad_r - self.pad_r).abs() > 0.001
+            || (prev.top_pad - self.top_pad).abs() > 0.001
+            || prev.force_two_row != self.force_two_row
+            || prev.center_rows != self.center_rows
+        {
+            element.gap = self.gap;
+            element.pad_l = self.pad_l;
+            element.pad_r = self.pad_r;
+            element.top_pad = self.top_pad;
+            element.force_two_row = self.force_two_row;
+            element.center_rows = self.center_rows;
+            flags |= frust::authoring::ChangeFlags::LAYOUT;
+        }
+        if prev.group != self.group {
+            element.group = self.group.clone();
+        }
+        if prev.children.len() != self.children.len() {
+            for (v, pod) in prev.children.iter().zip(element.children.iter_mut()) {
+                frust::authoring::teardown_child(v, pod, ctx);
+            }
+            element.children = self
+                .children
+                .iter()
+                .map(|v| frust::authoring::build_child(v, ctx))
+                .collect();
+            flags |= frust::authoring::ChangeFlags::LAYOUT;
+        } else {
+            for ((pv, cv), pod) in prev
+                .children
+                .iter()
+                .zip(self.children.iter())
+                .zip(element.children.iter_mut())
+            {
+                flags |= frust::authoring::rebuild_child(pv, cv, pod, ctx);
+            }
+        }
+        flags
+    }
+
+    fn teardown(&self, element: &mut AdaptiveRowWidget, ctx: &mut frust::authoring::BuildCtx<'_>) {
+        for (v, pod) in self.children.iter().zip(element.children.iter_mut()) {
+            frust::authoring::teardown_child(v, pod, ctx);
+        }
+    }
+}
+
+impl frust::authoring::Widget for AdaptiveRowWidget {
+    fn layout(
+        &mut self,
+        ctx: &mut frust::authoring::LayoutCtx,
+        bc: &frust::authoring::BoxConstraints,
+    ) -> frust::kurbo::Size {
+        use frust::kurbo::{Point, Size};
+        let n = self.children.len();
+        if n == 0 {
+            return Size::new(self.pad_l + self.pad_r, 0.0);
+        }
+        let content_h = RIBBON_CONTENT_HEIGHT;
+        let measure_bc = frust::authoring::BoxConstraints::loose(Size::new(
+            f64::INFINITY,
+            content_h,
+        ));
+        let sizes: Vec<Size> = self
+            .children
+            .iter_mut()
+            .map(|pod| pod.layout_child(ctx, &measure_bc))
+            .collect();
+        let gap = self.gap;
+        let row_content_w = |range: std::ops::Range<usize>| -> f64 {
+            let cnt = range.len();
+            if cnt == 0 {
+                return 0.0;
+            }
+            let mut w = 0.0;
+            for i in range {
+                w += sizes[i].width;
+            }
+            w + gap * (cnt.saturating_sub(1)) as f64
+        };
+        let natural_inner = row_content_w(0..n);
+        let natural_w = self.pad_l + natural_inner + self.pad_r;
+        let max_child_h = sizes.iter().fold(0.0_f64, |m, s| m.max(s.height));
+        // Two wrapped rows must fit inside the 63 px content band; tall custom
+        // cells (paste select, zoom readout, about card) stay single-row.
+        let wrap_allowed = n > 1 && sizes.iter().all(|s| s.height <= 34.5);
+        let mut best_k = n;
+        let mut min_w = natural_w;
+        if wrap_allowed {
+            for k in 1..n {
+                let w = row_content_w(0..k)
+                    .max(row_content_w(k..n))
+                    + self.pad_l
+                    + self.pad_r;
+                if w + 0.01 < min_w {
+                    min_w = w;
+                    best_k = k;
+                }
+            }
+        }
+        self.min_widths
+            .borrow_mut()
+            .insert(self.group.clone(), min_w.max(RIBBON_GROUP_MIN_WIDTH));
+
+        let avail_w = if bc.max().width.is_finite() {
+            bc.max().width
+        } else {
+            f64::INFINITY
+        };
+        let force_two = self.force_two_row && wrap_allowed;
+        let wrap = force_two || (wrap_allowed && avail_w + 0.5 < natural_w);
+        if !wrap {
+            let mut x = self.pad_l;
+            for (i, pod) in self.children.iter_mut().enumerate() {
+                pod.set_origin(Point::new(x, self.top_pad));
+                x += sizes[i].width + gap;
+            }
+            return Size::new(natural_w, self.top_pad + max_child_h);
+        }
+
+        // Build row partitions (contiguous ranges of button indices).
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        if force_two {
+            rows.push((0..best_k).collect());
+            rows.push((best_k..n).collect());
+        } else {
+            let inner_avail = (avail_w - self.pad_l - self.pad_r).max(1.0);
+            let mut cur: Vec<usize> = Vec::new();
+            let mut cur_w = 0.0;
+            for i in 0..n {
+                let w = sizes[i].width;
+                let next_w = if cur.is_empty() { w } else { cur_w + gap + w };
+                if !cur.is_empty() && next_w > inner_avail + 0.01 {
+                    rows.push(std::mem::take(&mut cur));
+                    cur_w = 0.0;
+                }
+                cur_w = if cur.is_empty() { w } else { cur_w + gap + w };
+                cur.push(i);
+            }
+            if !cur.is_empty() {
+                rows.push(cur);
+            }
+            if rows.len() > 2 {
+                rows = vec![(0..best_k).collect(), (best_k..n).collect()];
+            }
+        }
+        let row_gap = 3.0;
+        let row_ws: Vec<f64> = rows
+            .iter()
+            .map(|r| {
+                r.iter().map(|&i| sizes[i].width).sum::<f64>()
+                    + gap * (r.len().saturating_sub(1)) as f64
+            })
+            .collect();
+        let row_hs: Vec<f64> = rows
+            .iter()
+            .map(|r| r.iter().fold(0.0_f64, |m, &i| m.max(sizes[i].height)))
+            .collect();
+        let max_row_w = row_ws.iter().fold(0.0_f64, |m, w| m.max(*w));
+        let total_h =
+            row_hs.iter().sum::<f64>() + row_gap * (rows.len().saturating_sub(1)) as f64;
+        let row_ys: Vec<f64> = if total_h <= content_h {
+            let mut ys = Vec::with_capacity(rows.len());
+            let mut y = ((content_h - total_h) / 2.0).max(0.0);
+            for h in &row_hs {
+                ys.push(y);
+                y += h + row_gap;
+            }
+            ys
+        } else {
+            // Standard 32 px buttons: two rows total 64 px in a 63 px band;
+            // tuck the second row 1 px up under the first (icons stay clear).
+            let mut ys = Vec::with_capacity(rows.len());
+            for (ri, h) in row_hs.iter().enumerate() {
+                ys.push(if ri == 0 { 0.0 } else { (content_h - h).max(0.0) });
+            }
+            ys
+        };
+        for (ri, row) in rows.iter().enumerate() {
+            let mut x = self.pad_l
+                + if self.center_rows {
+                    ((max_row_w - row_ws[ri]) / 2.0).max(0.0)
+                } else {
+                    0.0
+                };
+            let y = row_ys[ri];
+            for &i in row {
+                self.children[i].set_origin(Point::new(x, y));
+                x += sizes[i].width + gap;
+            }
+        }
+        Size::new(
+            self.pad_l + max_row_w + self.pad_r,
+            content_h,
+        )
+    }
+
+    fn paint(
+        &mut self,
+        ctx: &mut frust::authoring::PaintCtx,
+        scene: &mut dyn frust::authoring::PaintScene,
+    ) {
+        for pod in &mut self.children {
+            pod.paint_child(ctx, scene);
+        }
+    }
+
+    fn event(
+        &mut self,
+        ctx: &mut frust::authoring::EventCtx,
+        event: &frust::authoring::InputEvent,
+    ) -> frust::authoring::EventResult {
+        frust::authoring::route_event(&mut self.children, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut frust::authoring::SemanticsCtx) {
+        for pod in &self.children {
+            pod.semantics_child(ctx);
+        }
+    }
+
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&frust::authoring::ChildPod)) {
+        for pod in &self.children {
+            visitor(pod);
+        }
+    }
+}
+
 /// A resizable ribbon group: the content natural width is measured by
-/// layout, a stored width overrides it (minimum 64 px), content is clipped to
-/// the group, and a 6 px handle on the right edge starts a horizontal drag
-/// that updates the width live. The border and handle are painted over the
-/// child, and the handle gets pointer events first.
+/// layout, a stored width overrides it (clamped to the adaptive minimum so at
+/// most two rows are needed), content is clipped to the group, and a 6 px
+/// handle on the right edge starts a horizontal drag that updates the width
+/// live. The separator, hover/drag accent and optional caption are painted by
+/// the group itself.
 struct RibbonGroup<State: 'static> {
     name: String,
     width: Option<f64>,
     border: Color,
     accent: Color,
+    height: f64,
+    content_height: f64,
+    center_content: bool,
     child: AnyView<State>,
     handle: AnyView<State>,
+    caption: Option<AnyView<State>>,
     natural: Rc<RefCell<HashMap<String, f64>>>,
+    min_widths: Rc<RefCell<HashMap<String, f64>>>,
 }
 
 struct RibbonGroupWidget {
@@ -313,9 +740,14 @@ struct RibbonGroupWidget {
     width: Option<f64>,
     border: Color,
     accent: Color,
+    height: f64,
+    content_height: f64,
+    center_content: bool,
     child: frust::authoring::ChildPod,
     handle: frust::authoring::ChildPod,
+    caption: Option<frust::authoring::ChildPod>,
     natural: Rc<RefCell<HashMap<String, f64>>>,
+    min_widths: Rc<RefCell<HashMap<String, f64>>>,
     /// True between a pointer Down on the handle and its Up/Cancel, so the
     /// handle keeps receiving moves even after the pointer leaves its 6 px
     /// hit rect (or the group after a live width change).
@@ -336,9 +768,17 @@ impl<State: 'static> frust::View<State> for RibbonGroup<State> {
             width: self.width,
             border: self.border,
             accent: self.accent,
+            height: self.height,
+            content_height: self.content_height,
+            center_content: self.center_content,
             child: frust::authoring::build_child(&self.child, ctx),
             handle: frust::authoring::build_child(&self.handle, ctx),
+            caption: self
+                .caption
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
             natural: self.natural.clone(),
+            min_widths: self.min_widths.clone(),
             grab_captured: false,
             handle_x: 0.0,
             drag_origin_x: None,
@@ -361,17 +801,48 @@ impl<State: 'static> frust::View<State> for RibbonGroup<State> {
             element.accent = self.accent;
             flags |= frust::authoring::ChangeFlags::PAINT;
         }
+        if (prev.height - self.height).abs() > 0.001
+            || (prev.content_height - self.content_height).abs() > 0.001
+            || prev.center_content != self.center_content
+        {
+            element.height = self.height;
+            element.content_height = self.content_height;
+            element.center_content = self.center_content;
+            flags |= frust::authoring::ChangeFlags::LAYOUT;
+        }
         if prev.name != self.name {
             element.name = self.name.clone();
         }
+        flags |= frust::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
+        flags |=
+            frust::authoring::rebuild_child(&prev.handle, &self.handle, &mut element.handle, ctx);
+        match (&prev.caption, &self.caption) {
+            (Some(pv), Some(cv)) => {
+                if let Some(pod) = element.caption.as_mut() {
+                    flags |= frust::authoring::rebuild_child(pv, cv, pod, ctx);
+                }
+            }
+            (None, Some(cv)) => {
+                element.caption = Some(frust::authoring::build_child(cv, ctx));
+                flags |= frust::authoring::ChangeFlags::LAYOUT;
+            }
+            (Some(pv), None) => {
+                if let Some(mut pod) = element.caption.take() {
+                    frust::authoring::teardown_child(pv, &mut pod, ctx);
+                }
+                flags |= frust::authoring::ChangeFlags::LAYOUT;
+            }
+            (None, None) => {}
+        }
         flags
-            | frust::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
-            | frust::authoring::rebuild_child(&prev.handle, &self.handle, &mut element.handle, ctx)
     }
 
     fn teardown(&self, element: &mut RibbonGroupWidget, ctx: &mut frust::authoring::BuildCtx<'_>) {
         frust::authoring::teardown_child(&self.child, &mut element.child, ctx);
         frust::authoring::teardown_child(&self.handle, &mut element.handle, ctx);
+        if let (Some(v), Some(pod)) = (&self.caption, element.caption.as_mut()) {
+            frust::authoring::teardown_child(v, pod, ctx);
+        }
     }
 }
 
@@ -381,34 +852,62 @@ impl frust::authoring::Widget for RibbonGroupWidget {
         ctx: &mut frust::authoring::LayoutCtx,
         bc: &frust::authoring::BoxConstraints,
     ) -> frust::kurbo::Size {
-        let child_bc = frust::authoring::BoxConstraints::loose(frust::kurbo::Size::new(
+        use frust::kurbo::{Point, Size};
+        let content_h = self.content_height;
+        let measure_bc = frust::authoring::BoxConstraints::loose(Size::new(
             f64::INFINITY,
-            150.0,
+            content_h,
         ));
-        let child_size = self.child.layout_child(ctx, &child_bc);
-        let natural = (child_size.width + 1.0).max(RIBBON_GROUP_MIN_WIDTH);
+        let natural_size = self.child.layout_child(ctx, &measure_bc);
+        let natural = (natural_size.width + 1.0).max(RIBBON_GROUP_MIN_WIDTH);
         self.natural.borrow_mut().insert(self.name.clone(), natural);
-        let width = self.width.unwrap_or(natural).max(RIBBON_GROUP_MIN_WIDTH);
-        let height = 63.0_f64;
-        // 0.47 compact ribbon: 32 px buttons sit 5 px below the ribbon top;
-        // full-height children (the paste-mode cell) start at the top.
-        let y = if child_size.height >= height - 0.5 {
+        let min_w = self
+            .min_widths
+            .borrow()
+            .get(&self.name)
+            .copied()
+            .unwrap_or(RIBBON_GROUP_MIN_WIDTH)
+            .max(RIBBON_GROUP_MIN_WIDTH);
+        let width = self
+            .width
+            .unwrap_or(natural)
+            .max(min_w)
+            .max(RIBBON_GROUP_MIN_WIDTH);
+        let clip_w = (width - 1.0).max(0.0);
+        // Re-lay the content under the final width so the adaptive flow can
+        // wrap buttons into two rows when the group was dragged narrower.
+        let fit_bc = frust::authoring::BoxConstraints::loose(Size::new(clip_w, content_h));
+        let child_size = self.child.layout_child(ctx, &fit_bc);
+        let height = self.height;
+        // 0.47 compact ribbon: buttons sit 5 px below the ribbon content top;
+        // full-height children (paste-mode cell, wrapped rows) start at 0.
+        let y = if child_size.height >= content_h - 0.5 {
             0.0
         } else {
             5.0
         };
-        self.child.set_origin(frust::kurbo::Point::new(0.0, y));
-        let handle_bc = frust::authoring::BoxConstraints::tight(frust::kurbo::Size::new(6.0, height));
+        let cx = if self.center_content && child_size.width + 0.5 < clip_w {
+            ((clip_w - child_size.width) / 2.0).max(0.0)
+        } else {
+            0.0
+        };
+        self.child.set_origin(Point::new(cx, y));
+        if let Some(cap) = self.caption.as_mut() {
+            let cap_bc = frust::authoring::BoxConstraints::tight(Size::new(clip_w, RIBBON_CAPTION_HEIGHT));
+            let _ = cap.layout_child(ctx, &cap_bc);
+            cap.set_origin(Point::new(0.0, content_h));
+        }
+        let handle_bc = frust::authoring::BoxConstraints::tight(Size::new(6.0, height));
         let _ = self.handle.layout_child(ctx, &handle_bc);
         let target_x = width - 6.0;
         if let Some(frozen) = self.drag_origin_x {
             self.handle
-                .set_origin(frust::kurbo::Point::new(frozen, 0.0));
+                .set_origin(Point::new(frozen, 0.0));
         } else {
             self.handle_x = target_x;
-            self.handle.set_origin(frust::kurbo::Point::new(target_x, 0.0));
+            self.handle.set_origin(Point::new(target_x, 0.0));
         }
-        bc.constrain(frust::kurbo::Size::new(width, height))
+        bc.constrain(Size::new(width, height))
     }
 
     fn paint(
@@ -422,15 +921,18 @@ impl frust::authoring::Widget for RibbonGroupWidget {
         scene.push_clip(origin, frust::kurbo::Size::new(clip_w, size.height));
         self.child.paint_child(ctx, scene);
         scene.pop_clip();
+        if let Some(cap) = self.caption.as_mut() {
+            cap.paint_child(ctx, scene);
+        }
         scene.fill_rect(
             frust::kurbo::Point::new(origin.x + size.width - 1.0, origin.y + 3.0),
             frust::kurbo::Size::new(1.0, size.height - 3.0),
             self.border,
         );
-        // Hover/drag accent bar on the right-edge hot zone (drawn here so it
-        // tracks the border while the hit-test handle stays frozen mid-drag).
+        // Hover/drag accent bar sits exactly on the separator line (the last
+        // two pixels before the right edge) rather than a few pixels left.
         scene.fill_rect(
-            frust::kurbo::Point::new(origin.x + size.width - 4.0, origin.y + 3.0),
+            frust::kurbo::Point::new(origin.x + size.width - 2.0, origin.y + 3.0),
             frust::kurbo::Size::new(2.0, size.height - 3.0),
             self.accent,
         );
@@ -469,13 +971,22 @@ impl frust::authoring::Widget for RibbonGroupWidget {
     fn semantics(&self, ctx: &mut frust::authoring::SemanticsCtx) {
         self.child.semantics_child(ctx);
         self.handle.semantics_child(ctx);
+        if let Some(cap) = &self.caption {
+            cap.semantics_child(ctx);
+        }
     }
 
     fn hit_test_self(&self) -> bool {
         false
     }
 
-    frust::authoring::visit_children!(child, handle);
+    fn visit_children(&self, visitor: &mut dyn FnMut(&frust::authoring::ChildPod)) {
+        visitor(&self.child);
+        visitor(&self.handle);
+        if let Some(cap) = &self.caption {
+            visitor(cap);
+        }
+    }
 }
 
 /// Horizontal scroller for the whole ribbon strip: the child is laid out
@@ -655,25 +1166,65 @@ impl frust::authoring::Widget for RibbonScrollWidget {
 /// persists its width.
 fn group(
     state: &State,
-    title: &str,
+    title: &'static str,
     pal: &Palette,
     buttons: Vec<AnyView<State>>,
 ) -> AnyView<State> {
     let p = *pal;
-    let (pad_l, pad_r, gap, top_pad): (f64, f64, f64, f64) = match title {
-        "剪贴板" => (15.0, 7.0, 0.0, 0.0),
-        "编辑" => (9.0, 9.0, 6.0, 0.0),
-        "查找" => (8.0, 8.0, 1.0, 0.0),
-        "字体" => (6.0, 6.0, 1.0, 0.0),
-        "段落" => (7.5, 7.5, 2.0, 0.0),
-        "样式" => (9.0, 22.0, 6.0, 6.0),
-        _ => (7.0, 7.0, 2.0, 0.0),
+    let opts = state.ribbon_options;
+    let style_narrow = title == "样式"
+        && state
+            .ribbon_group_widths
+            .get(title)
+            .is_some_and(|w| *w < 440.0);
+    let dense = opts.compact || opts.two_row;
+    let (pad_l, pad_r, gap, top_pad): (f64, f64, f64, f64) = if dense || style_narrow {
+        match title {
+            "剪贴板" => (8.0, 4.0, 0.0, 0.0),
+            "编辑" => (6.0, 6.0, 2.0, 0.0),
+            "查找" => (5.0, 5.0, 1.0, 0.0),
+            "字体" => (4.0, 4.0, 1.0, 0.0),
+            "段落" => (4.0, 4.0, 1.0, 0.0),
+            "样式" => (8.0, 8.0, if opts.two_row { 3.0 } else { 4.0 }, 0.0),
+            _ => (4.0, 4.0, 1.0, 0.0),
+        }
+    } else {
+        match title {
+            "剪贴板" => (15.0, 7.0, 0.0, 0.0),
+            "编辑" => (9.0, 9.0, 6.0, 0.0),
+            "查找" => (8.0, 8.0, 1.0, 0.0),
+            "字体" => (6.0, 6.0, 1.0, 0.0),
+            "段落" => (7.5, 7.5, 2.0, 0.0),
+            "样式" => (9.0, 22.0, 6.0, 6.0),
+            _ => (7.0, 7.0, 2.0, 0.0),
+        }
     };
-    let body = row()
-        .cross_axis(CrossAxisAlignment::Center)
-        .gap(gap)
-        .children(buttons);
-    let content = any(Padding(inset(pad_l, top_pad, pad_r, 0.0), body));
+    let content = any(AdaptiveRow {
+        children: buttons,
+        gap,
+        pad_l,
+        pad_r,
+        top_pad,
+        force_two_row: opts.two_row,
+        center_rows: opts.center,
+        group: title.to_string(),
+        min_widths: state.ribbon_group_min.clone(),
+    });
+    let content_height = RIBBON_CONTENT_HEIGHT;
+    let total_height = content_height
+        + if opts.show_group_labels {
+            RIBBON_CAPTION_HEIGHT
+        } else {
+            0.0
+        };
+    let caption = if opts.show_group_labels {
+        Some(any(Align(
+            Alignment::CENTER,
+            text(t(state.lang, title).to_string()).size(10.0).color(p.muted),
+        )))
+    } else {
+        None
+    };
 
     // Right-edge 6 px drag handle. Hover highlights the accent line; the
     // GestureDetector captures the pointer for the whole horizontal drag.
@@ -685,23 +1236,30 @@ fn group(
         .is_some_and(|r| r.group == title);
     let accent = if active || hovered { p.accent } else { clear() };
     // Transparent hit area: the visible accent bar is painted by
-    // RibbonGroupWidget at the live right edge.
-    let bar = SizedBox(Some(6.0), Some(63.0)).child(
+    // RibbonGroupWidget directly on the separator line.
+    let bar = SizedBox(Some(6.0), Some(total_height)).child(
         colored_box::<State>().fill(clear()).expand(),
     );
     let name = title.to_string();
     let natural = state.ribbon_group_natural.clone();
     let natural_for_drag = natural.clone();
+    let min_for_drag = state.ribbon_group_min.clone();
     let gesture = GestureDetector(bar)
         .drag_start_behavior(DragStartBehavior::Down)
         .on_horizontal_drag_start(move |s: &mut State, _d| {
+            let min_w = min_for_drag
+                .borrow()
+                .get(&name)
+                .copied()
+                .unwrap_or(RIBBON_GROUP_MIN_WIDTH)
+                .max(RIBBON_GROUP_MIN_WIDTH);
             let base = s
                 .ribbon_group_widths
                 .get(&name)
                 .copied()
                 .or_else(|| natural_for_drag.borrow().get(&name).copied())
                 .unwrap_or(160.0)
-                .max(RIBBON_GROUP_MIN_WIDTH);
+                .max(min_w);
             s.ribbon_resize = Some(RibbonResize {
                 group: name.clone(),
                 width: base,
@@ -710,8 +1268,14 @@ fn group(
         })
         .on_horizontal_drag_update(|s: &mut State, d: frust::DragUpdateDetails| {
             let dx = d.delta.x;
+            let group_name = s.ribbon_resize.as_ref().map(|r| r.group.clone());
+            let min_w = group_name
+                .as_ref()
+                .and_then(|n| s.ribbon_group_min.borrow().get(n).copied())
+                .unwrap_or(RIBBON_GROUP_MIN_WIDTH)
+                .max(RIBBON_GROUP_MIN_WIDTH);
             let next = if let Some(r) = s.ribbon_resize.as_mut() {
-                r.width = (r.width + dx).max(RIBBON_GROUP_MIN_WIDTH);
+                r.width = (r.width + dx).max(min_w);
                 Some((r.group.clone(), r.width))
             } else {
                 None
@@ -742,9 +1306,14 @@ fn group(
         width,
         border: p.border,
         accent,
+        height: total_height,
+        content_height,
+        center_content: opts.center,
         child: content,
         handle: any(region),
+        caption,
         natural,
+        min_widths: state.ribbon_group_min.clone(),
     })
 }
 
@@ -1193,8 +1762,103 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
 // Ribbon
 // ---------------------------------------------------------------------------
 
+/// Window-space Y of the ribbon column (title bar height 36 + 1 px border).
+const RIBBON_CHROME_TOP: f64 = 37.0;
+
+/// Transparent wrapper around the whole ribbon column (tab row + ribbon
+/// panel). It intercepts secondary-button pointer downs so a right-click
+/// anywhere on the ribbon opens the context menu at the cursor, then forwards
+/// every other event to the real ribbon.
+struct RibbonRightClick<State: 'static> {
+    child: AnyView<State>,
+    on_context: frust::authoring::TypedArgCallback<State, (f64, f64)>,
+}
+
+struct RibbonRightClickWidget {
+    child: frust::authoring::ChildPod,
+    on_context: frust::authoring::ErasedArgCallback<(f64, f64)>,
+}
+
+impl<State: 'static> frust::View<State> for RibbonRightClick<State> {
+    type Element = RibbonRightClickWidget;
+
+    fn build(&self, ctx: &mut frust::authoring::BuildCtx<'_>) -> RibbonRightClickWidget {
+        RibbonRightClickWidget {
+            child: frust::authoring::build_child(&self.child, ctx),
+            on_context: frust::authoring::erase_callback_arg(&self.on_context),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut RibbonRightClickWidget,
+        ctx: &mut frust::authoring::BuildCtx<'_>,
+    ) -> frust::authoring::ChangeFlags {
+        element.on_context = frust::authoring::erase_callback_arg(&self.on_context);
+        frust::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
+    }
+
+    fn teardown(&self, element: &mut RibbonRightClickWidget, ctx: &mut frust::authoring::BuildCtx<'_>) {
+        frust::authoring::teardown_child(&self.child, &mut element.child, ctx);
+    }
+}
+
+impl frust::authoring::Widget for RibbonRightClickWidget {
+    fn layout(
+        &mut self,
+        ctx: &mut frust::authoring::LayoutCtx,
+        bc: &frust::authoring::BoxConstraints,
+    ) -> frust::kurbo::Size {
+        self.child.set_origin(frust::kurbo::Point::ZERO);
+        self.child.layout_child(ctx, bc)
+    }
+
+    fn paint(
+        &mut self,
+        ctx: &mut frust::authoring::PaintCtx,
+        scene: &mut dyn frust::authoring::PaintScene,
+    ) {
+        self.child.paint_child(ctx, scene);
+    }
+
+    fn event(
+        &mut self,
+        ctx: &mut frust::authoring::EventCtx,
+        event: &frust::authoring::InputEvent,
+    ) -> frust::authoring::EventResult {
+        use frust::authoring::{InputEvent, PointerButton, PointerPhase};
+        if let InputEvent::Pointer(pe) = event
+            && pe.phase == PointerPhase::Down
+            && pe.button == PointerButton::Secondary
+        {
+            let pos = (pe.position.x, pe.position.y);
+            (self.on_context)(ctx, pos);
+            return frust::authoring::EventResult::Handled;
+        }
+        frust::authoring::route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut frust::authoring::SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+
+    fn hit_test_self(&self) -> bool {
+        true
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&frust::authoring::ChildPod)) {
+        visitor(&self.child);
+    }
+}
+
 fn ribbon(state: &State, pal: &Palette) -> AnyView<State> {
     let p = *pal;
+    let caption_h = if state.ribbon_options.show_group_labels {
+        RIBBON_CAPTION_HEIGHT
+    } else {
+        0.0
+    };
     let mut col = column()
         .cross_axis(CrossAxisAlignment::Stretch)
         .child(any(ribbon_tabs(state, pal)))
@@ -1222,12 +1886,369 @@ fn ribbon(state: &State, pal: &Palette) -> AnyView<State> {
         };
         let content = Padding(inset(0.0, 0.0, 0.0, 0.0), strip);
         let bg = any(colored_box::<State>().fill(p.panel).expand());
-        col = col.child(any(SizedBox(None, Some(63.0)).child(Stack((bg, any(content))))));
+        col = col.child(any(SizedBox(
+            None,
+            Some(RIBBON_CONTENT_HEIGHT + caption_h),
+        )
+        .child(Stack((bg, any(content))))));
         col = col.child(any(SizedBox(None, Some(1.0)).child(
             colored_box::<State>().fill(p.border).expand(),
         )));
     }
-    any(col)
+    let catcher = RibbonRightClick {
+        child: any(col),
+        on_context: Rc::new(|s: &mut State, (x, y): (f64, f64)| {
+            s.ribbon_menu = Some((x, y + RIBBON_CHROME_TOP));
+            s.popup = Popup::None;
+            s.hover = None;
+        }),
+    };
+    // Auto-hide collapses the ribbon as soon as the pointer leaves it while
+    // the option is on and not pinned. Menus/popups opened from the ribbon
+    // keep it open until they are dismissed.
+    let shell = mouse_region(any(catcher))
+        .on_enter(|_s: &mut State| {})
+        .on_exit(|s: &mut State| {
+            if s.ribbon_options.auto_hide
+                && !s.ribbon_options.pinned
+                && !s.ribbon_collapsed
+                && s.ribbon_menu.is_none()
+                && s.popup == Popup::None
+            {
+                s.ribbon_collapsed = true;
+                s.ribbon_last_tab_click = None;
+                s.save_prefs();
+            }
+        });
+    any(shell)
+}
+
+/// Positions the ribbon context menu at a window-space point, clamped to the
+/// viewport so the menu never runs off-screen. The layer itself is transparent
+/// to hit testing (only the menu child receives clicks); a full-window scrim
+/// below it dismisses the menu on an outside click.
+struct FloatingMenuAt<State: 'static> {
+    x: f64,
+    y: f64,
+    child: AnyView<State>,
+}
+
+struct FloatingMenuAtWidget {
+    x: f64,
+    y: f64,
+    child: frust::authoring::ChildPod,
+}
+
+impl<State: 'static> frust::View<State> for FloatingMenuAt<State> {
+    type Element = FloatingMenuAtWidget;
+
+    fn build(&self, ctx: &mut frust::authoring::BuildCtx<'_>) -> FloatingMenuAtWidget {
+        FloatingMenuAtWidget {
+            x: self.x,
+            y: self.y,
+            child: frust::authoring::build_child(&self.child, ctx),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut FloatingMenuAtWidget,
+        ctx: &mut frust::authoring::BuildCtx<'_>,
+    ) -> frust::authoring::ChangeFlags {
+        let mut flags = frust::authoring::ChangeFlags::NONE;
+        if (prev.x - self.x).abs() > 0.001 || (prev.y - self.y).abs() > 0.001 {
+            element.x = self.x;
+            element.y = self.y;
+            flags |= frust::authoring::ChangeFlags::LAYOUT;
+        }
+        flags |= frust::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
+        flags
+    }
+
+    fn teardown(&self, element: &mut FloatingMenuAtWidget, ctx: &mut frust::authoring::BuildCtx<'_>) {
+        frust::authoring::teardown_child(&self.child, &mut element.child, ctx);
+    }
+}
+
+impl frust::authoring::Widget for FloatingMenuAtWidget {
+    fn layout(
+        &mut self,
+        ctx: &mut frust::authoring::LayoutCtx,
+        bc: &frust::authoring::BoxConstraints,
+    ) -> frust::kurbo::Size {
+        use frust::kurbo::{Point, Size};
+        let full_w = if bc.max().width.is_finite() {
+            bc.max().width
+        } else {
+            self.x + 260.0
+        };
+        let full_h = if bc.max().height.is_finite() {
+            bc.max().height
+        } else {
+            self.y + 360.0
+        };
+        let menu_bc = frust::authoring::BoxConstraints::loose(Size::new(full_w, full_h));
+        let child_size = self.child.layout_child(ctx, &menu_bc);
+        let x = self.x.clamp(4.0, (full_w - child_size.width - 6.0).max(4.0));
+        let y = self.y.clamp(4.0, (full_h - child_size.height - 6.0).max(4.0));
+        self.child.set_origin(Point::new(x, y));
+        bc.constrain(Size::new(full_w, full_h))
+    }
+
+    fn paint(
+        &mut self,
+        ctx: &mut frust::authoring::PaintCtx,
+        scene: &mut dyn frust::authoring::PaintScene,
+    ) {
+        self.child.paint_child(ctx, scene);
+    }
+
+    fn event(
+        &mut self,
+        ctx: &mut frust::authoring::EventCtx,
+        event: &frust::authoring::InputEvent,
+    ) -> frust::authoring::EventResult {
+        frust::authoring::route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut frust::authoring::SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&frust::authoring::ChildPod)) {
+        visitor(&self.child);
+    }
+}
+
+fn rc_toggle_show_ribbon(s: &mut State) {
+    s.ribbon_collapsed = !s.ribbon_collapsed;
+    s.ribbon_last_tab_click = None;
+    s.save_prefs();
+}
+fn rc_toggle_labels(s: &mut State) {
+    s.ribbon_options.show_labels = !s.ribbon_options.show_labels;
+    s.save_prefs();
+}
+fn rc_toggle_group_labels(s: &mut State) {
+    s.ribbon_options.show_group_labels = !s.ribbon_options.show_group_labels;
+    s.save_prefs();
+}
+fn rc_toggle_center(s: &mut State) {
+    s.ribbon_options.center = !s.ribbon_options.center;
+    s.save_prefs();
+}
+fn rc_toggle_auto_hide(s: &mut State) {
+    let next = !s.ribbon_options.auto_hide;
+    s.ribbon_options.auto_hide = next;
+    if next {
+        s.ribbon_options.pinned = false;
+    }
+    s.save_prefs();
+}
+fn rc_toggle_pinned(s: &mut State) {
+    let next = !s.ribbon_options.pinned;
+    s.ribbon_options.pinned = next;
+    if next {
+        s.ribbon_options.auto_hide = false;
+    }
+    s.save_prefs();
+}
+
+/// 0.47 ribbon context menu (matches the supplied reference screenshot):
+/// six checkable display options, layout chips 标准 / 紧凑 / 两行, group-order
+/// chips 默认 / 编辑优先 / 样式优先, and an auto-save footer hint.
+fn ribbon_context_menu(state: &State, pal: &Palette) -> AnyView<State> {
+    let p = *pal;
+    let lang = state.lang;
+    let hover = &state.hover;
+    let mut rows: Vec<AnyView<State>> = Vec::new();
+
+    let toggles: [(bool, &'static str, &'static str, fn(&mut State)); 6] = [
+        (
+            !state.ribbon_collapsed,
+            "显示功能区",
+            "rc-show-ribbon",
+            rc_toggle_show_ribbon,
+        ),
+        (
+            state.ribbon_options.show_labels,
+            "显示功能区按钮名",
+            "rc-show-labels",
+            rc_toggle_labels,
+        ),
+        (
+            state.ribbon_options.show_group_labels,
+            "显示功能分组名",
+            "rc-show-group-labels",
+            rc_toggle_group_labels,
+        ),
+        (
+            state.ribbon_options.center,
+            "功能区按钮居中",
+            "rc-center",
+            rc_toggle_center,
+        ),
+        (
+            state.ribbon_options.auto_hide,
+            "功能区自动折叠",
+            "rc-auto-hide",
+            rc_toggle_auto_hide,
+        ),
+        (
+            state.ribbon_options.pinned,
+            "锁定显示不自动折叠",
+            "rc-pinned",
+            rc_toggle_pinned,
+        ),
+    ];
+    for (checked, zh, key_static, action) in toggles {
+        let key = key_static.to_string();
+        let hov = is_hover(hover, &key);
+        let check_view: AnyView<State> = if checked {
+            any(
+                frust::icon(icons::CHECK)
+                    .size(12.0)
+                    .stroke_width(2.0)
+                    .color(p.accent),
+            )
+        } else {
+            any(SizedBox(Some(12.0), Some(12.0)))
+        };
+        let inner = row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(6.0)
+            .child(any(SizedBox(Some(14.0), Some(14.0)).child(Align(
+                Alignment::CENTER,
+                check_view,
+            ))))
+            .child(any(text(t(lang, zh)).size(12.0).color(p.text)));
+        let body = SizedBox(Some(236.0), Some(29.0)).child(
+            container(Padding(
+                inset(7.0, 0.0, 0.0, 0.0),
+                Align(Alignment::new(-1.0, 0.0), inner),
+            ))
+            .fill(if hov { p.hover } else { clear() })
+            .radius(4.0),
+        );
+        let btn = GestureDetector(body).on_tap(move |s: &mut State| {
+            s.ribbon_menu = None;
+            s.hover = None;
+            action(s);
+        });
+        rows.push(hover_wrap(any(btn), key));
+    }
+
+    rows.push(any(SizedBox(Some(236.0), Some(13.0)).child(Padding(
+        inset(3.0, 6.0, 3.0, 6.0),
+        colored_box::<State>().fill(p.border).expand(),
+    ))));
+
+    // Section heading + three equal choice chips.
+    let section =
+        |heading: &'static str,
+         choices: &[(&'static str, &'static str)],
+         active: usize,
+         kind: u8,
+         rows: &mut Vec<AnyView<State>>| {
+            rows.push(any(SizedBox(Some(236.0), Some(23.0)).child(Padding(
+                inset(7.0, 0.0, 0.0, 0.0),
+                Align(
+                    Alignment::new(-1.0, 0.35),
+                    text(t(lang, heading)).size(10.5).color(p.muted),
+                ),
+            ))));
+            let mut chips: Vec<AnyView<State>> = Vec::new();
+            for (idx, (zh, key_static)) in choices.iter().enumerate() {
+                let is_active = idx == active;
+                let key = key_static.to_string();
+                let hov = is_hover(hover, &key);
+                let bg = if is_active {
+                    p.accent_weak
+                } else if hov {
+                    p.hover
+                } else {
+                    p.panel
+                };
+                let fg = if is_active { p.accent } else { p.text };
+                let border = if is_active { p.accent } else { p.border };
+                let body = SizedBox(Some(73.333), Some(31.0)).child(Align(
+                    Alignment::CENTER,
+                    SizedBox(Some(73.333), Some(26.0)).child(
+                        container(Align(
+                            Alignment::CENTER,
+                            text(t(lang, zh)).size(11.0).color(fg),
+                        ))
+                        .fill(bg)
+                        .radius(4.0)
+                        .border(border, 1.0),
+                    ),
+                ));
+                let btn = GestureDetector(body).on_tap(move |s: &mut State| {
+                    s.hover = None;
+                    if kind == 0 {
+                        s.ribbon_options.compact = idx == 1;
+                        s.ribbon_options.two_row = idx == 2;
+                    } else {
+                        s.ribbon_options.order = idx;
+                    }
+                    s.save_prefs();
+                });
+                chips.push(hover_wrap(any(btn), key));
+            }
+            rows.push(any(SizedBox(Some(236.0), Some(31.0)).child(Padding(
+                inset(4.0, 0.0, 4.0, 0.0),
+                row()
+                    .cross_axis(CrossAxisAlignment::Center)
+                    .gap(4.0)
+                    .children(chips),
+            ))));
+        };
+    let layout_idx = if state.ribbon_options.two_row {
+        2
+    } else if state.ribbon_options.compact {
+        1
+    } else {
+        0
+    };
+    section(
+        "布局方案",
+        &[("标准", "rc-layout-std"), ("紧凑", "rc-layout-compact"), ("两行", "rc-layout-two")],
+        layout_idx,
+        0,
+        &mut rows,
+    );
+    section(
+        "分组顺序",
+        &[("默认", "rc-order-default"), ("编辑优先", "rc-order-edit"), ("样式优先", "rc-order-style")],
+        state.ribbon_options.order.min(2),
+        1,
+        &mut rows,
+    );
+    rows.push(any(SizedBox(Some(236.0), Some(24.0)).child(Padding(
+        inset(7.0, 3.0, 0.0, 0.0),
+        Align(
+            Alignment::new(-1.0, -0.55),
+            text(t(lang, "右键功能区可再次打开设置会自动保存"))
+                .size(10.0)
+                .color(p.muted),
+        ),
+    ))));
+
+    let panel = container(Padding(
+        inset(7.0, 7.0, 7.0, 7.0),
+        column()
+            .cross_axis(CrossAxisAlignment::Start)
+            .children(rows),
+    ))
+    .fill(p.panel)
+    .radius(8.0)
+    .border(p.border, 1.0);
+    any(SizedBox(Some(250.0), None).child(panel))
 }
 
 fn ribbon_tab_item(
@@ -1503,6 +2524,7 @@ fn file_menu(state: &State, pal: &Palette) -> AnyView<State> {
 // -- Home -------------------------------------------------------------------
 
 fn home_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
+    let start = items.len();
     let hover = &state.hover;
     let fmt = state.doc().editor.formatting();
     let can_undo = state.doc().editor.can_undo();
@@ -1597,10 +2619,10 @@ fn home_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "编辑",
         pal,
         vec![
-            icon_btn(icons::UNDO, t(lang, "撤销").into(), "h-undo".into(), false, can_undo, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::UNDO, t(lang, "撤销").into(), "h-undo".into(), false, can_undo, hover, pal, |s| {
                 run_cmd(s, Command::Undo);
             }),
-            icon_btn(icons::REDO, t(lang, "重做").into(), "h-redo".into(), false, can_redo, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::REDO, t(lang, "重做").into(), "h-redo".into(), false, can_redo, hover, pal, |s| {
                 run_cmd(s, Command::Redo);
             }),
         ],
@@ -1611,10 +2633,10 @@ fn home_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "查找",
         pal,
         vec![
-            icon_btn(icons::SEARCH, t(lang, "查找").into(), "h-find".into(), state.find.open, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::SEARCH, t(lang, "查找").into(), "h-find".into(), state.find.open, true, hover, pal, |s| {
                 s.toggle_find();
             }),
-            icon_btn(icons::REPLACE, t(lang, "替换").into(), "h-replace".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::REPLACE, t(lang, "替换").into(), "h-replace".into(), false, true, hover, pal, |s| {
                 s.find.open = true;
                 s.popup = Popup::None;
             }),
@@ -1626,22 +2648,22 @@ fn home_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "字体",
         pal,
         vec![
-            icon_btn(icons::BOLD, t(lang, "加粗").into(), "h-bold".into(), fmt.bold, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::BOLD, t(lang, "加粗").into(), "h-bold".into(), fmt.bold, true, hover, pal, |s| {
                 run_cmd(s, Command::ToggleBold);
             }),
-            icon_btn(icons::ITALIC, t(lang, "斜体").into(), "h-italic".into(), fmt.italic, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ITALIC, t(lang, "斜体").into(), "h-italic".into(), fmt.italic, true, hover, pal, |s| {
                 run_cmd(s, Command::ToggleItalic);
             }),
-            icon_btn(icons::STRIKE, t(lang, "删除线").into(), "h-strike".into(), fmt.strike, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::STRIKE, t(lang, "删除线").into(), "h-strike".into(), fmt.strike, true, hover, pal, |s| {
                 run_cmd(s, Command::ToggleStrike);
             }),
-            icon_btn(icons::CODE_INLINE, t(lang, "行内代码").into(), "h-code".into(), fmt.code, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::CODE_INLINE, t(lang, "行内代码").into(), "h-code".into(), fmt.code, true, hover, pal, |s| {
                 run_cmd(s, Command::ToggleCode);
             }),
-            icon_btn(icons::SUPERSCRIPT, t(lang, "上标").into(), "h-sup".into(), fmt.superscript, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::SUPERSCRIPT, t(lang, "上标").into(), "h-sup".into(), fmt.superscript, true, hover, pal, |s| {
                 run_cmd(s, Command::ToggleSuperscript);
             }),
-            icon_btn(icons::SUBSCRIPT, t(lang, "下标").into(), "h-sub".into(), fmt.subscript, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::SUBSCRIPT, t(lang, "下标").into(), "h-sub".into(), fmt.subscript, true, hover, pal, |s| {
                 run_cmd(s, Command::ToggleSubscript);
             }),
         ],
@@ -1654,40 +2676,64 @@ fn home_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "段落",
         pal,
         vec![
-            icon_btn(icons::BULLET_LIST, t(lang, "项目符号").into(), "h-bullet".into(), tight, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::BULLET_LIST, t(lang, "项目符号").into(), "h-bullet".into(), tight, true, hover, pal, |s| {
                 run_cmd(s, Command::SetBlock(BlockKind::Bullet));
             }),
-            icon_btn(icons::ORDERED_LIST, t(lang, "编号").into(), "h-ordered".into(), ordered, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ORDERED_LIST, t(lang, "编号").into(), "h-ordered".into(), ordered, true, hover, pal, |s| {
                 run_cmd(s, Command::SetBlock(BlockKind::Ordered));
             }),
-            icon_btn(icons::INDENT_DECREASE, t(lang, "减少缩进").into(), "h-outdent".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::INDENT_DECREASE, t(lang, "减少缩进").into(), "h-outdent".into(), false, true, hover, pal, |s| {
                 run_cmd(s, Command::Outdent);
             }),
-            icon_btn(icons::INDENT_INCREASE, t(lang, "增加缩进").into(), "h-indent".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::INDENT_INCREASE, t(lang, "增加缩进").into(), "h-indent".into(), false, true, hover, pal, |s| {
                 run_cmd(s, Command::Indent);
             }),
-            icon_btn(icons::ALIGN_LEFT, t(lang, "左对齐").into(), "h-align-left".into(), fmt.align == TextAlign::Left, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ALIGN_LEFT, t(lang, "左对齐").into(), "h-align-left".into(), fmt.align == TextAlign::Left, true, hover, pal, |s| {
                 run_cmd(s, Command::SetAlign(TextAlign::Left));
             }),
-            icon_btn(icons::ALIGN_CENTER, t(lang, "居中").into(), "h-align-center".into(), fmt.align == TextAlign::Center, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ALIGN_CENTER, t(lang, "居中").into(), "h-align-center".into(), fmt.align == TextAlign::Center, true, hover, pal, |s| {
                 run_cmd(s, Command::SetAlign(TextAlign::Center));
             }),
-            icon_btn(icons::ALIGN_RIGHT, t(lang, "右对齐").into(), "h-align-right".into(), fmt.align == TextAlign::Right, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ALIGN_RIGHT, t(lang, "右对齐").into(), "h-align-right".into(), fmt.align == TextAlign::Right, true, hover, pal, |s| {
                 run_cmd(s, Command::SetAlign(TextAlign::Right));
             }),
-            icon_btn(icons::ALIGN_JUSTIFY, t(lang, "两端对齐").into(), "h-align-justify".into(), fmt.align == TextAlign::Justify, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ALIGN_JUSTIFY, t(lang, "两端对齐").into(), "h-align-justify".into(), fmt.align == TextAlign::Justify, true, hover, pal, |s| {
                 run_cmd(s, Command::SetAlign(TextAlign::Justify));
             }),
-            icon_btn(icons::QUOTE, t(lang, "引用").into(), "h-quote".into(), fmt.quote, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::QUOTE, t(lang, "引用").into(), "h-quote".into(), fmt.quote, true, hover, pal, |s| {
                 run_cmd(s, Command::SetBlock(BlockKind::Quote));
             }),
         ],
     ));
     
-    // 样式 gallery: 正文 + 标题 1..6
+    // 样式 gallery: 正文 + 标题 1..6. The cards switch to the compact
+    // one-row variant as soon as the group is dragged below its standard
+    // width; the row's adaptive flow wraps them onto two rows when the
+    // width drops below seven compact cards.
+    let opts = state.ribbon_options;
+    let style_assigned = state.ribbon_group_widths.get("样式").copied();
+    let style_compact = opts.compact || opts.two_row || style_assigned.is_some_and(|w| w < 440.0);
+    let style_two_row = opts.two_row;
+    let style_width_override: Option<f64> = if style_compact && !style_two_row {
+        style_assigned.and_then(|w| {
+            let avail = w - 1.0 - 16.0 - 4.0 * 6.0;
+            let cw = avail / 7.0;
+            if (34.0..56.0).contains(&cw) {
+                Some(cw)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
     let block = fmt.block;
     let mut styles: Vec<AnyView<State>> = Vec::new();
     styles.push(style_card(
+        opts,
+        style_compact,
+        style_two_row,
+        style_width_override,
         t(lang, "正文").to_string(),
         "h-p".into(),
         block == BlockKind::Paragraph,
@@ -1713,6 +2759,10 @@ fn home_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
             t(lang, zh).to_string()
         };
         styles.push(style_card(
+            opts,
+            style_compact,
+            style_two_row,
+            style_width_override,
             label,
             format!("h-h{level}"),
             block == BlockKind::Heading(level),
@@ -1725,6 +2775,22 @@ fn home_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         ));
     }
     items.push(group(state, "样式", pal, styles));
+
+    // Group ordering from the right-click menu: 0 default, 1 edit first,
+    // 2 styles first. The six Home groups are rebuilt in their display order.
+    let perm: &[usize] = match state.ribbon_options.order {
+        1 => &[1, 3, 4, 2, 0, 5],
+        2 => &[5, 3, 4, 1, 2, 0],
+        _ => &[0, 1, 2, 3, 4, 5],
+    };
+    if items.len() == start + perm.len() {
+        let mut old: Vec<Option<AnyView<State>>> = items.drain(start..).map(Some).collect();
+        for &idx in perm {
+            if let Some(v) = old[idx].take() {
+                items.push(v);
+            }
+        }
+    }
 }
 
 fn hint_box(state: &State, pal: &Palette, zh: &'static str) -> AnyView<State> {
@@ -1771,6 +2837,7 @@ fn insert_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
     // 表格 button with an 8 × 10 picker popup.
     let grid_open = state.popup == Popup::TableGrid;
     let table_btn = icon_btn(
+        state.ribbon_options,
         icons::TABLE,
         t(lang, "表格").into(),
         "i-table".into(),
@@ -1847,22 +2914,22 @@ fn insert_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
 
     let buttons = vec![
         any(table_portal),
-        icon_btn(icons::LINK, t(lang, "链接").into(), "i-link".into(), false, true, hover, pal, |s| {
+        icon_btn(state.ribbon_options, icons::LINK, t(lang, "链接").into(), "i-link".into(), false, true, hover, pal, |s| {
             s.open_insert(Dialog::InsertLink);
         }),
-        icon_btn(icons::IMAGE, t(lang, "图片").into(), "i-image".into(), false, true, hover, pal, |s| {
+        icon_btn(state.ribbon_options, icons::IMAGE, t(lang, "图片").into(), "i-image".into(), false, true, hover, pal, |s| {
             s.open_insert(Dialog::InsertImage);
         }),
-        icon_btn(icons::MERMAID, "Mermaid".into(), "i-mermaid".into(), false, true, hover, pal, |s| {
+        icon_btn(state.ribbon_options, icons::MERMAID, "Mermaid".into(), "i-mermaid".into(), false, true, hover, pal, |s| {
             s.open_insert(Dialog::InsertMermaid);
         }),
-        icon_btn(icons::SIGMA, t(lang, "公式").into(), "i-formula".into(), false, true, hover, pal, |s| {
+        icon_btn(state.ribbon_options, icons::SIGMA, t(lang, "公式").into(), "i-formula".into(), false, true, hover, pal, |s| {
             s.open_insert(Dialog::InsertFormula);
         }),
-        icon_btn(icons::CODE_BLOCK, t(lang, "代码块").into(), "i-code".into(), false, true, hover, pal, |s| {
+        icon_btn(state.ribbon_options, icons::CODE_BLOCK, t(lang, "代码块").into(), "i-code".into(), false, true, hover, pal, |s| {
             run_cmd(s, Command::SetBlock(BlockKind::Code));
         }),
-        icon_btn(icons::MINUS, t(lang, "分割线").into(), "i-rule".into(), false, true, hover, pal, |s| {
+        icon_btn(state.ribbon_options, icons::MINUS, t(lang, "分割线").into(), "i-rule".into(), false, true, hover, pal, |s| {
             run_cmd(s, Command::InsertRule);
         }),
     ];
@@ -1894,16 +2961,16 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "模式",
         pal,
         vec![
-            icon_btn(icons::FILE_TEXT, t(lang, "渲染").into(), "v-render".into(), mode == DocMode::Render, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::FILE_TEXT, t(lang, "渲染").into(), "v-render".into(), mode == DocMode::Render, true, hover, pal, |s| {
                 s.set_doc_mode(DocMode::Render);
             }),
-            icon_btn(icons::FILE_CODE, t(lang, "源码").into(), "v-source".into(), mode == DocMode::Source, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::FILE_CODE, t(lang, "源码").into(), "v-source".into(), mode == DocMode::Source, true, hover, pal, |s| {
                 s.set_doc_mode(DocMode::Source);
             }),
-            icon_btn(icons::COLUMNS, t(lang, "对照").into(), "v-compare".into(), mode == DocMode::Compare, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::COLUMNS, t(lang, "对照").into(), "v-compare".into(), mode == DocMode::Compare, true, hover, pal, |s| {
                 s.set_doc_mode(DocMode::Compare);
             }),
-            icon_btn(icons::EYE, t(lang, "阅读").into(), "v-reading".into(), mode == DocMode::Reading, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::EYE, t(lang, "阅读").into(), "v-reading".into(), mode == DocMode::Reading, true, hover, pal, |s| {
                 s.set_doc_mode(DocMode::Reading);
             }),
         ],
@@ -1914,10 +2981,10 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "页面",
         pal,
         vec![
-            icon_btn(icons::ROWS, t(lang, "分页").into(), "v-pages".into(), state.paginated, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ROWS, t(lang, "分页").into(), "v-pages".into(), state.paginated, true, hover, pal, |s| {
                 s.toggle_paginated();
             }),
-            icon_btn(icons::SETTINGS2, t(lang, "页面设置").into(), "v-pagesetup".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::SETTINGS2, t(lang, "页面设置").into(), "v-pagesetup".into(), false, true, hover, pal, |s| {
                 s.open_insert(Dialog::PageSetup);
             }),
         ],
@@ -1931,6 +2998,7 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         pal,
         vec![
             icon_btn(
+                state.ribbon_options,
                 icons::PANEL_RIGHT,
                 t(lang, "分屏").into(),
                 "v-split".into(),
@@ -1941,6 +3009,7 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
                 |s| s.toggle_split(),
             ),
             icon_btn(
+                state.ribbon_options,
                 icons::COLUMNS,
                 t(lang, "垂直").into(),
                 "v-split-v".into(),
@@ -1951,6 +3020,7 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
                 |s| s.choose_split_axis(SplitAxis::Vertical),
             ),
             icon_btn(
+                state.ribbon_options,
                 icons::ROWS,
                 t(lang, "水平").into(),
                 "v-split-h".into(),
@@ -1961,6 +3031,7 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
                 |s| s.choose_split_axis(SplitAxis::Horizontal),
             ),
             icon_btn(
+                state.ribbon_options,
                 icons::REFRESH_CW,
                 t(lang, "同步").into(),
                 "v-sync".into(),
@@ -1971,6 +3042,7 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
                 |s| s.toggle_sync_scroll(),
             ),
             icon_btn(
+                state.ribbon_options,
                 icons::DIFF,
                 t(lang, "差异").into(),
                 "v-diff".into(),
@@ -1988,16 +3060,16 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "显示",
         pal,
         vec![
-            icon_btn(icons::SUN, t(lang, "浅色").into(), "v-light".into(), state.appearance == Appearance::Light, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::SUN, t(lang, "浅色").into(), "v-light".into(), state.appearance == Appearance::Light, true, hover, pal, |s| {
                 s.set_appearance(Appearance::Light);
             }),
-            icon_btn(icons::MOON, t(lang, "深色").into(), "v-dark".into(), state.appearance == Appearance::Dark, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::MOON, t(lang, "深色").into(), "v-dark".into(), state.appearance == Appearance::Dark, true, hover, pal, |s| {
                 s.set_appearance(Appearance::Dark);
             }),
-            icon_btn(icons::EYE_CARE, t(lang, "护眼").into(), "v-eye".into(), state.appearance == Appearance::Eye, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::EYE_CARE, t(lang, "护眼").into(), "v-eye".into(), state.appearance == Appearance::Eye, true, hover, pal, |s| {
                 s.set_appearance(Appearance::Eye);
             }),
-            icon_btn(icons::MONITOR, t(lang, "跟随系统").into(), "v-system".into(), state.appearance == Appearance::System, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::MONITOR, t(lang, "跟随系统").into(), "v-system".into(), state.appearance == Appearance::System, true, hover, pal, |s| {
                 s.set_appearance(Appearance::System);
             }),
         ],
@@ -2008,13 +3080,13 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "输出",
         pal,
         vec![
-            icon_btn(icons::DOWNLOAD, t(lang, "导出").into(), "v-export".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::DOWNLOAD, t(lang, "导出").into(), "v-export".into(), false, true, hover, pal, |s| {
                 s.open_insert(Dialog::Export);
             }),
-            icon_btn(icons::FILE_TEXT, t(lang, "打印预览").into(), "v-preview".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::FILE_TEXT, t(lang, "打印预览").into(), "v-preview".into(), false, true, hover, pal, |s| {
                 s.open_print_preview();
             }),
-            icon_btn(icons::PRINTER, t(lang, "打印").into(), "v-print".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::PRINTER, t(lang, "打印").into(), "v-print".into(), false, true, hover, pal, |s| {
                 s.print_doc();
             }),
         ],
@@ -2026,7 +3098,7 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "缩放",
         pal,
         vec![
-            icon_btn(icons::ZOOM_OUT, t(lang, "缩小").into(), "v-zoomout".into(), false, zoom > 50, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ZOOM_OUT, t(lang, "缩小").into(), "v-zoomout".into(), false, zoom > 50, hover, pal, |s| {
                 s.zoom_by(-5.0);
             }),
             any(
@@ -2037,7 +3109,7 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
                     ),
                 ),
             ),
-            icon_btn(icons::ZOOM_IN, t(lang, "放大").into(), "v-zoomin".into(), false, zoom < 250, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ZOOM_IN, t(lang, "放大").into(), "v-zoomin".into(), false, zoom < 250, hover, pal, |s| {
                 s.zoom_by(5.0);
             }),
         ],
@@ -2057,13 +3129,13 @@ fn table_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "行",
         pal,
         vec![
-            icon_btn(icons::ARROW_UP_TO_LINE, t(lang, "上方插入行").into(), "t-above".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ARROW_UP_TO_LINE, t(lang, "上方插入行").into(), "t-above".into(), false, true, hover, pal, |s| {
                 run_cmd(s, Command::InsertRow { below: false });
             }),
-            icon_btn(icons::ARROW_DOWN_TO_LINE, t(lang, "下方插入行").into(), "t-below".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ARROW_DOWN_TO_LINE, t(lang, "下方插入行").into(), "t-below".into(), false, true, hover, pal, |s| {
                 run_cmd(s, Command::InsertRow { below: true });
             }),
-            icon_btn(icons::TRASH, t(lang, "删除当前行").into(), "t-delrow".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::TRASH, t(lang, "删除当前行").into(), "t-delrow".into(), false, true, hover, pal, |s| {
                 run_cmd(s, Command::DeleteRow);
             }),
         ],
@@ -2074,13 +3146,13 @@ fn table_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "列",
         pal,
         vec![
-            icon_btn(icons::ARROW_LEFT_TO_LINE, t(lang, "左侧插入列").into(), "t-left".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ARROW_LEFT_TO_LINE, t(lang, "左侧插入列").into(), "t-left".into(), false, true, hover, pal, |s| {
                 run_cmd(s, Command::InsertColumn { right: false });
             }),
-            icon_btn(icons::ARROW_RIGHT_TO_LINE, t(lang, "右侧插入列").into(), "t-right".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ARROW_RIGHT_TO_LINE, t(lang, "右侧插入列").into(), "t-right".into(), false, true, hover, pal, |s| {
                 run_cmd(s, Command::InsertColumn { right: true });
             }),
-            icon_btn(icons::TRASH, t(lang, "删除当前列").into(), "t-delcol".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::TRASH, t(lang, "删除当前列").into(), "t-delcol".into(), false, true, hover, pal, |s| {
                 run_cmd(s, Command::DeleteColumn);
             }),
         ],
@@ -2091,13 +3163,13 @@ fn table_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "对齐",
         pal,
         vec![
-            icon_btn(icons::ALIGN_LEFT, t(lang, "列左对齐").into(), "t-align-l".into(), align == Some(ColumnAlign::Left), true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ALIGN_LEFT, t(lang, "列左对齐").into(), "t-align-l".into(), align == Some(ColumnAlign::Left), true, hover, pal, |s| {
                 run_cmd(s, Command::SetColumnAlign(ColumnAlign::Left));
             }),
-            icon_btn(icons::ALIGN_CENTER, t(lang, "列居中").into(), "t-align-c".into(), align == Some(ColumnAlign::Center), true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ALIGN_CENTER, t(lang, "列居中").into(), "t-align-c".into(), align == Some(ColumnAlign::Center), true, hover, pal, |s| {
                 run_cmd(s, Command::SetColumnAlign(ColumnAlign::Center));
             }),
-            icon_btn(icons::ALIGN_RIGHT, t(lang, "列右对齐").into(), "t-align-r".into(), align == Some(ColumnAlign::Right), true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::ALIGN_RIGHT, t(lang, "列右对齐").into(), "t-align-r".into(), align == Some(ColumnAlign::Right), true, hover, pal, |s| {
                 run_cmd(s, Command::SetColumnAlign(ColumnAlign::Right));
             }),
         ],
@@ -2107,7 +3179,7 @@ fn table_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         state,
         "表格",
         pal,
-        vec![icon_btn(icons::TRASH, t(lang, "删除表格").into(), "t-deltable".into(), false, true, hover, pal, |s| {
+        vec![icon_btn(state.ribbon_options, icons::TRASH, t(lang, "删除表格").into(), "t-deltable".into(), false, true, hover, pal, |s| {
             run_cmd(s, Command::DeleteTable);
         })],
     ));
@@ -2123,10 +3195,10 @@ fn help_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
         "帮助",
         pal,
         vec![
-            icon_btn(icons::BOOK_OPEN, t(lang, "快捷键").into(), "hp-keys".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::BOOK_OPEN, t(lang, "快捷键").into(), "hp-keys".into(), false, true, hover, pal, |s| {
                 s.dialog = Some(Dialog::Shortcuts);
             }),
-            icon_btn(icons::INFO, t(lang, "关于小文").into(), "hp-about".into(), false, true, hover, pal, |s| {
+            icon_btn(state.ribbon_options, icons::INFO, t(lang, "关于小文").into(), "hp-about".into(), false, true, hover, pal, |s| {
                 s.dialog = Some(Dialog::About);
             }),
         ],

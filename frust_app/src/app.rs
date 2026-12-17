@@ -128,6 +128,42 @@ pub struct RibbonResize {
 }
 
 pub const RIBBON_GROUP_MIN_WIDTH: f64 = 64.0;
+/// Height of the ribbon button area (without the optional group caption strip).
+pub const RIBBON_CONTENT_HEIGHT: f64 = 63.0;
+/// Height of the group-caption strip shown when "显示功能分组名" is enabled.
+pub const RIBBON_CAPTION_HEIGHT: f64 = 15.0;
+
+/// Display options configured from the ribbon's right-click menu (0.47
+/// `RibbonViewOptions`): command labels, group captions, centring, auto-hide,
+/// pin, layout density and group ordering. All fields are saved automatically.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RibbonOptions {
+    pub show_labels: bool,
+    pub show_group_labels: bool,
+    pub center: bool,
+    pub auto_hide: bool,
+    pub pinned: bool,
+    pub compact: bool,
+    pub two_row: bool,
+    pub order: usize,
+}
+
+impl Default for RibbonOptions {
+    fn default() -> Self {
+        // Matches the 0.47 reference screenshot: icon-only compact ribbon with
+        // no group captions, standard layout and default group order.
+        Self {
+            show_labels: false,
+            show_group_labels: false,
+            center: false,
+            auto_hide: false,
+            pinned: false,
+            compact: false,
+            two_row: false,
+            order: 0,
+        }
+    }
+}
 
 fn prefs_path() -> PathBuf {
     let base = std::env::var_os("APPDATA")
@@ -137,11 +173,22 @@ fn prefs_path() -> PathBuf {
     base.join("DocLite").join("prefs.txt")
 }
 
-fn load_prefs() -> (bool, HashMap<String, f64>) {
+struct Prefs {
+    collapsed: bool,
+    widths: HashMap<String, f64>,
+    options: RibbonOptions,
+}
+
+fn load_prefs() -> Prefs {
     let mut collapsed = false;
     let mut widths: HashMap<String, f64> = HashMap::new();
+    let mut options = RibbonOptions::default();
     let Ok(text) = std::fs::read_to_string(prefs_path()) else {
-        return (collapsed, widths);
+        return Prefs {
+            collapsed,
+            widths,
+            options,
+        };
     };
     for line in text.lines() {
         if let Some(v) = line.strip_prefix("ribbon_collapsed=") {
@@ -152,9 +199,29 @@ fn load_prefs() -> (bool, HashMap<String, f64>) {
             && w.is_finite()
         {
             widths.insert(name.to_string(), w.max(RIBBON_GROUP_MIN_WIDTH));
+        } else if let Some(v) = line.strip_prefix("ribbon_") {
+            let flag = v.trim().ends_with('=')
+                || v.rsplit('=').next().map(|s| s.trim()) == Some("1");
+            if let Some((key, _)) = v.split_once('=') {
+                match key {
+                    "show_labels" => options.show_labels = flag,
+                    "show_group_labels" => options.show_group_labels = flag,
+                    "center" => options.center = flag,
+                    "auto_hide" => options.auto_hide = flag,
+                    "pinned" => options.pinned = flag,
+                    "compact" => options.compact = flag,
+                    "two_row" => options.two_row = flag,
+                    "order" => options.order = v.split_once('=').and_then(|(_, n)| n.trim().parse().ok()).unwrap_or(0),
+                    _ => {}
+                }
+            }
         }
     }
-    (collapsed, widths)
+    Prefs {
+        collapsed,
+        widths,
+        options,
+    }
 }
 
 pub struct State {
@@ -179,7 +246,13 @@ pub struct State {
     /// tabs) and the natural widths measured by the latest layout.
     pub ribbon_group_widths: HashMap<String, f64>,
     pub ribbon_group_natural: Rc<RefCell<HashMap<String, f64>>>,
+    /// Minimum usable width for each group (computed by the adaptive flow
+    /// layout, e.g. the width needed to keep at most two rows).
+    pub ribbon_group_min: Rc<RefCell<HashMap<String, f64>>>,
     pub ribbon_resize: Option<RibbonResize>,
+    pub ribbon_options: RibbonOptions,
+    /// Window-space position of the open ribbon context menu.
+    pub ribbon_menu: Option<(f64, f64)>,
     pub ribbon_last_tab_click: Option<(Tab, Instant)>,
     pub print: Option<frust_markdown_editor::EditorState>,
     pub margin_fields: [String; 4],
@@ -722,11 +795,23 @@ impl State {
     }
 
     pub fn save_prefs(&self) {
-        let mut out = String::from("version=1\n");
+        let mut out = String::from("version=2\n");
         out.push_str(&format!(
             "ribbon_collapsed={}\n",
             if self.ribbon_collapsed { 1 } else { 0 }
         ));
+        let o = self.ribbon_options;
+        out.push_str(&format!("ribbon_show_labels={}\n", if o.show_labels { 1 } else { 0 }));
+        out.push_str(&format!(
+            "ribbon_show_group_labels={}\n",
+            if o.show_group_labels { 1 } else { 0 }
+        ));
+        out.push_str(&format!("ribbon_center={}\n", if o.center { 1 } else { 0 }));
+        out.push_str(&format!("ribbon_auto_hide={}\n", if o.auto_hide { 1 } else { 0 }));
+        out.push_str(&format!("ribbon_pinned={}\n", if o.pinned { 1 } else { 0 }));
+        out.push_str(&format!("ribbon_compact={}\n", if o.compact { 1 } else { 0 }));
+        out.push_str(&format!("ribbon_two_row={}\n", if o.two_row { 1 } else { 0 }));
+        out.push_str(&format!("ribbon_order={}\n", o.order));
         let mut keys: Vec<&String> = self.ribbon_group_widths.keys().collect();
         keys.sort();
         for name in keys {
@@ -1490,7 +1575,10 @@ impl Component for DocLite {
 
     fn init(&self) -> State {
         let lang = detect_lang();
-        let (ribbon_collapsed, ribbon_group_widths) = load_prefs();
+        let prefs = load_prefs();
+        let ribbon_collapsed = prefs.collapsed;
+        let ribbon_group_widths = prefs.widths;
+        let ribbon_options = prefs.options;
         let mut state = State {
             docs: Vec::new(),
             active: 0,
@@ -1512,7 +1600,10 @@ impl Component for DocLite {
             ribbon_collapsed,
             ribbon_group_widths,
             ribbon_group_natural: Rc::new(RefCell::new(HashMap::new())),
+            ribbon_group_min: Rc::new(RefCell::new(HashMap::new())),
             ribbon_resize: None,
+            ribbon_options,
+            ribbon_menu: None,
             ribbon_last_tab_click: None,
             print: None,
             margin_fields: [
