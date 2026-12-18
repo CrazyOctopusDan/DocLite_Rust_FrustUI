@@ -4764,11 +4764,17 @@ fn editor_alignment_row(
 struct MermaidPreview {
     code: String,
     error: Color,
+    page: Color,
+    ink: Color,
+    accent: Color,
 }
 
 struct MermaidPreviewWidget {
     code: String,
     error: Color,
+    page: Color,
+    ink: Color,
+    accent: Color,
 }
 
 impl<State: 'static> View<State> for MermaidPreview {
@@ -4778,6 +4784,9 @@ impl<State: 'static> View<State> for MermaidPreview {
         MermaidPreviewWidget {
             code: self.code.clone(),
             error: self.error,
+            page: self.page,
+            ink: self.ink,
+            accent: self.accent,
         }
     }
 
@@ -4794,6 +4803,12 @@ impl<State: 'static> View<State> for MermaidPreview {
         }
         if prev.error != self.error {
             element.error = self.error;
+            flags |= frust::authoring::ChangeFlags::PAINT;
+        }
+        if prev.page != self.page || prev.ink != self.ink || prev.accent != self.accent {
+            element.page = self.page;
+            element.ink = self.ink;
+            element.accent = self.accent;
             flags |= frust::authoring::ChangeFlags::PAINT;
         }
         flags
@@ -4834,7 +4849,13 @@ impl frust::authoring::Widget for MermaidPreviewWidget {
             width: (w - 24.0).max(10.0),
             height: (h - 20.0).max(10.0),
         };
-        let drawn = crate::mermaid::draw_preview(&mut frame, bounds, &self.code);
+        let mermaid_theme = crate::mermaid::MermaidThemeSpec::from_colors(
+            core(self.page),
+            core(self.ink),
+            core(self.accent),
+        );
+        let drawn =
+            crate::mermaid::draw_preview(&mut frame, bounds, &self.code, mermaid_theme);
         if !drawn {
             frame.fill_text(FText {
                 content: "Mermaid 语法错误".to_string(),
@@ -5093,6 +5114,9 @@ fn mermaid_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     let preview = MermaidPreview {
         code: dialog.code.clone(),
         error: red,
+        page: p.paper,
+        ink: p.text,
+        accent: p.accent,
     };
     let preview_box = container(Padding(
         inset(0.0, 0.0, 0.0, 0.0),
