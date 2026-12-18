@@ -295,6 +295,10 @@ pub struct State {
     pub formula_edit: Option<crate::model::FormulaDialog>,
     /// Shared focus handle for the formula editor popup's LaTeX field.
     pub formula_focus: frust::FocusHandle,
+    /// Floating Mermaid editor (click a rendered diagram to open it).
+    pub mermaid_edit: Option<crate::model::MermaidDialog>,
+    /// Shared focus handle for the Mermaid editor popup's source field.
+    pub mermaid_focus: frust::FocusHandle,
 }
 
 impl State {
@@ -1632,6 +1636,8 @@ impl Component for DocLite {
             app_icon: frust::ImageSource::decode(include_bytes!("../assets/doclite-256.png")).ok(),
             formula_edit: None,
             formula_focus: frust::FocusHandle::new(),
+            mermaid_edit: None,
+            mermaid_focus: frust::FocusHandle::new(),
         };
         let sample_name = if lang.is_en() {
             "Sample.md".to_string()

@@ -262,6 +262,17 @@ fn align_prefix(block: &Block) -> &'static str {
     }
 }
 
+/// Rendered formulas/diagrams default to centred, so only a non-default
+/// alignment needs an explicit marker before the block.
+fn custom_align_prefix(block: &Block) -> &'static str {
+    match block.align {
+        TextAlign::Center => "",
+        TextAlign::Left => "<!-- align:left -->\n",
+        TextAlign::Right => "<!-- align:right -->\n",
+        TextAlign::Justify => "<!-- align:justify -->\n",
+    }
+}
+
 fn block_lines(block: &Block) -> Option<String> {
     match block.leaf {
         Leaf::Cell(_) => Some(table_lines(std::slice::from_ref(block))),
@@ -304,8 +315,13 @@ fn block_lines(block: &Block) -> Option<String> {
         Leaf::Code => {
             let text = block.text();
             let info = block.info.as_deref().unwrap_or("");
+            let custom = if block.is_render_only_block() {
+                custom_align_prefix(block)
+            } else {
+                ""
+            };
             if info.trim() == "math display" {
-                return Some(format!("$$\n{text}\n$$"));
+                return Some(format!("{custom}$$\n{text}\n$$"));
             }
             let fence_char = if info.contains('`') { '~' } else { '`' };
             let mut longest = 0;
@@ -318,9 +334,9 @@ fn block_lines(block: &Block) -> Option<String> {
                 .take((longest + 1).max(3))
                 .collect();
             if text.is_empty() {
-                Some(format!("{fence}{info}\n{fence}"))
+                Some(format!("{custom}{fence}{info}\n{fence}"))
             } else {
-                Some(format!("{fence}{info}\n{text}\n{fence}"))
+                Some(format!("{custom}{fence}{info}\n{text}\n{fence}"))
             }
         }
     }

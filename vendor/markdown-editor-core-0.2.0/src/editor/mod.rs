@@ -86,6 +86,12 @@ pub enum Input {
         display: bool,
         tex: String,
     },
+    /// The user clicked a rendered Mermaid diagram. The application opens
+    /// its diagram editor popup for this block.
+    MermaidClicked {
+        block: usize,
+        code: String,
+    },
     /// Middle click in document coordinates: follow the link there.
     OpenLink {
         x: f32,
@@ -286,6 +292,12 @@ pub enum Event {
         end: usize,
         display: bool,
         tex: String,
+    },
+    /// A rendered Mermaid diagram was clicked. The application opens its
+    /// diagram editor popup.
+    MermaidClicked {
+        block: usize,
+        code: String,
     },
     /// An image to store ([`ImageMode::Delegate`](crate::ImageMode::Delegate)).
     /// Answer with [`Command::ResolveImage`] or [`Command::CancelImage`].
@@ -1167,11 +1179,10 @@ impl EditorCore {
     /// the caret is in it or when the renderer declines.
     fn measure_block(&self, index: usize, width: f32, max_height: f32) -> Option<Size> {
         let block = self.doc.blocks.get(index)?;
-        // Rendered display formulas never fall back to their source code while
-        // the caret happens to be inside; they are edited via the popup only.
-        let is_math = block.leaf == Leaf::Code
-            && block.info.as_deref().map(str::trim) == Some("math display");
-        if index == self.sel.head.block && !self.read_only && !is_math {
+        // Rendered formulas and Mermaid diagrams never fall back to their source
+        // code while the caret happens to be inside; they are edited through
+        // their own popup only.
+        if index == self.sel.head.block && !self.read_only && !block.is_render_only_block() {
             return None;
         }
         let renderer = self.renderer_for(index)?;

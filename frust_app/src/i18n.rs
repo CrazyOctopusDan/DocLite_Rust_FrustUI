@@ -149,6 +149,12 @@ fn en(zh: &str) -> Option<&'static str> {
         "居中" => "Center",
         "右对齐" => "Align right",
         "两端对齐" => "Justify",
+        "对齐" => "Alignment",
+        "公式编辑" => "Formula editor",
+        "图形编辑" => "Diagram editor",
+        "输入会实时更新正文语法错误时节点处会显示红框提示" => {
+            "Typing updates the document live. A red border marks a syntax error."
+        }
         "引用" => "Quote",
         "正文" => "Normal",
         "标题1" => "Heading 1",

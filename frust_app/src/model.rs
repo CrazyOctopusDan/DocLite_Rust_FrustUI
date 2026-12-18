@@ -488,3 +488,11 @@ pub struct FormulaDialog {
     pub tex: String,
     pub valid: bool,
 }
+
+/// Floating Mermaid diagram editor opened by clicking a rendered diagram.
+#[derive(Clone, Debug)]
+pub struct MermaidDialog {
+    pub block: usize,
+    pub code: String,
+    pub valid: bool,
+}

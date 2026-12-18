@@ -251,6 +251,18 @@ pub struct FormulaHit {
     pub tex: String,
 }
 
+/// A rendered Mermaid diagram in document coordinates (for hover and
+/// click-to-edit, mirroring [`FormulaHit`]).
+#[derive(Debug, Clone)]
+pub struct DiagramHit {
+    pub block: usize,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub code: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageRect {
     pub x: f32,
@@ -266,6 +278,8 @@ pub struct Layout {
     pub tasks: Vec<TaskBox>,
     /// Rendered formulas: display blocks and inline `$…$` runs.
     pub formulas: Vec<FormulaHit>,
+    /// Rendered Mermaid diagrams.
+    pub diagrams: Vec<DiagramHit>,
     pub pages: Vec<PageRect>,
     /// Size of the whole document area (can exceed the viewport).
     pub width: f32,
@@ -285,6 +299,23 @@ impl Layout {
             let (px, py) = if f.display { (0.0, 0.0) } else { (5.0, 3.0) };
             x >= f.x - px && x <= f.x + f.w + px && y >= f.y - py && y <= f.y + f.h + py
         })
+    }
+
+    /// Index of the Mermaid diagram under `(x, y)` in document coordinates.
+    pub fn diagram_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.diagrams
+            .iter()
+            .position(|d| x >= d.x && x <= d.x + d.w && y >= d.y && y <= d.y + d.h)
+    }
+
+    /// Whether `block` is a rendered formula / Mermaid block that is edited
+    /// only through its popup.
+    pub fn is_render_only_block(&self, block: usize) -> bool {
+        self.diagrams.iter().any(|d| d.block == block)
+            || self
+                .formulas
+                .iter()
+                .any(|f| f.display && f.block == block)
     }
 }
 

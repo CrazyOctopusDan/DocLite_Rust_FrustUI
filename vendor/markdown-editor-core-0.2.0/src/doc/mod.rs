@@ -295,8 +295,11 @@ pub struct Block {
     pub styles: Vec<Style>,
     /// Info string of a fenced code block, e.g. `rust` or `python title="x"`.
     pub info: Option<Arc<str>>,
-    /// Paragraph/heading alignment (0.47 `textAlign` attribute).
+    /// Paragraph/heading/rendered-block alignment (0.47 `textAlign` attribute).
     pub align: TextAlign,
+    /// Whether the alignment came from an explicit `<!-- align:... -->`
+    /// marker, rather than the block's default.
+    pub align_explicit: bool,
 }
 
 impl Block {
@@ -308,7 +311,33 @@ impl Block {
             styles: Vec::new(),
             info: None,
             align: TextAlign::Left,
+            align_explicit: false,
         }
+    }
+
+    /// A fenced formula block (`math`, `latex`, `formula`, or the internal
+    /// `math display` info string).
+    pub fn is_formula_block(&self) -> bool {
+        self.leaf == Leaf::Code
+            && self.language().is_some_and(|language| {
+                language.eq_ignore_ascii_case("math")
+                    || language.eq_ignore_ascii_case("latex")
+                    || language.eq_ignore_ascii_case("formula")
+            })
+    }
+
+    /// A Mermaid fenced diagram block.
+    pub fn is_mermaid_block(&self) -> bool {
+        self.leaf == Leaf::Code
+            && self
+                .language()
+                .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
+    }
+
+    /// Rendered formula / Mermaid blocks are edited through their own popup
+    /// and never fall back to their source while the caret is inside them.
+    pub fn is_render_only_block(&self) -> bool {
+        self.is_formula_block() || self.is_mermaid_block()
     }
 
     pub fn len(&self) -> usize {
@@ -647,11 +676,14 @@ impl Document {
         } else {
             None
         };
-        let align = if matches!(leaf, Leaf::Paragraph | Leaf::Heading(_)) {
+        let align = if matches!(leaf, Leaf::Paragraph | Leaf::Heading(_))
+            || (leaf == Leaf::Code && old.is_render_only_block())
+        {
             old.align
         } else {
             TextAlign::Left
         };
+        let align_explicit = old.align_explicit;
         let mut containers = old.containers.clone();
         let item_depth = containers
             .iter()
@@ -679,6 +711,7 @@ impl Document {
                 styles,
                 info,
                 align,
+                align_explicit,
             },
         );
 

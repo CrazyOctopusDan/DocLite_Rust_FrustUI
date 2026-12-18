@@ -94,10 +94,9 @@ impl Builder {
     fn new_block(&mut self, leaf: Leaf) -> Block {
         let mut block = Block::new(self.containers.clone(), leaf);
         let pending = self.pending_align.take();
-        if matches!(leaf, Leaf::Paragraph | Leaf::Heading(_)) {
-            if let Some(align) = pending {
-                block.align = align;
-            }
+        if let Some(align) = pending {
+            block.align = align;
+            block.align_explicit = true;
         }
         block
     }
@@ -349,6 +348,13 @@ impl Builder {
                         if let Some(block) = self.current.as_mut() {
                             block.info = Some(Arc::from(info));
                         }
+                    }
+                }
+                // Rendered formulas and Mermaid diagrams default to centred
+                // unless the Markdown carried an explicit alignment marker.
+                if let Some(block) = self.current.as_mut() {
+                    if block.is_render_only_block() && !block.align_explicit {
+                        block.align = TextAlign::Center;
                     }
                 }
                 self.stack.push(Ctx::Code);

@@ -167,6 +167,15 @@ impl EditorCore {
                 display,
                 tex,
             } => {
+                // Keep the clicked block selected so the ribbon alignment
+                // controls can target it after the editor popup closes.
+                if block < self.doc.blocks.len() {
+                    self.sel = Selection::caret(Pos::new(block, 0));
+                    self.goal_x = None;
+                    self.pending = None;
+                    self.last_edit = EditKind::None;
+                    self.touch();
+                }
                 self.pending_events.push(Event::FormulaClicked {
                     block,
                     start,
@@ -174,6 +183,16 @@ impl EditorCore {
                     display,
                     tex,
                 });
+            }
+            Input::MermaidClicked { block, code } => {
+                if block < self.doc.blocks.len() {
+                    self.sel = Selection::caret(Pos::new(block, 0));
+                    self.goal_x = None;
+                    self.pending = None;
+                    self.last_edit = EditKind::None;
+                    self.touch();
+                }
+                self.pending_events.push(Event::MermaidClicked { block, code });
             }
             Input::Command(command) => return self.command(command),
             Input::LinkUrl(url) => {
@@ -731,11 +750,6 @@ impl EditorCore {
             b.chars = chars;
             b.styles = styles;
         }
-        if display && self.sel.head.block == block && block + 1 < self.doc.blocks.len() {
-            // Keep the caret out of the block so the rendered formula (not
-            // its code) is shown once the dialog closes.
-            self.sel = Selection::caret(Pos::new(block + 1, 0));
-        }
         self.pending = None;
         self.last_edit = EditKind::Formula;
         self.dirty = true;
@@ -743,6 +757,47 @@ impl EditorCore {
         self.goal_x = None;
         self.relayout();
         self.touch();
+    }
+
+    /// Replaces a Mermaid block's source from the diagram editor popup.
+    pub fn set_mermaid(&mut self, block: usize, code: &str) {
+        if self.read_only || block >= self.doc.blocks.len() {
+            return;
+        }
+        if !self.doc.blocks[block].is_mermaid_block() {
+            return;
+        }
+        let trimmed = code.trim();
+        self.begin_edit(EditKind::Formula);
+        let b = &mut self.doc.blocks[block];
+        let chars: Vec<char> = trimmed.chars().collect();
+        let len = chars.len();
+        b.chars = chars;
+        b.styles = vec![Style::default(); len];
+        self.pending = None;
+        self.last_edit = EditKind::Formula;
+        self.dirty = true;
+        self.revision += 1;
+        self.goal_x = None;
+        self.relayout();
+        self.touch();
+    }
+
+    /// Changes the alignment of a rendered formula / Mermaid block (used by
+    /// the alignment row of the popup editor).
+    pub fn set_block_align(&mut self, block: usize, align: TextAlign) {
+        if self.read_only || block >= self.doc.blocks.len() {
+            return;
+        }
+        let b = &self.doc.blocks[block];
+        if !b.is_render_only_block() || b.align == align {
+            return;
+        }
+        self.begin_edit(EditKind::Other);
+        let b = &mut self.doc.blocks[block];
+        b.align = align;
+        b.align_explicit = true;
+        let _ = self.after_edit();
     }
 
     pub(crate) fn insert_text(&mut self, text: &str, kind: EditKind) -> Task {
@@ -1217,6 +1272,10 @@ impl EditorCore {
             block.info = fence_info
                 .filter(|info| !info.is_empty())
                 .map(|info| Arc::from(info.as_str()));
+            // A formula / Mermaid fence starts centred.
+            if block.is_render_only_block() && !block.align_explicit {
+                block.align = TextAlign::Center;
+            }
             Pos::new(pos.block, 0)
         } else if leaf == Leaf::Paragraph
             && pos.offset == len
@@ -1300,17 +1359,19 @@ impl EditorCore {
         if first > last {
             return Task::none();
         }
-        let applicable = |leaf: Leaf| matches!(leaf, Leaf::Paragraph | Leaf::Heading(_));
+        let applicable =
+            |block: &crate::doc::Block| matches!(block.leaf, Leaf::Paragraph | Leaf::Heading(_)) || block.is_render_only_block();
         if !self.doc.blocks[first..=last]
             .iter()
-            .any(|block| applicable(block.leaf) && block.align != align)
+            .any(|block| applicable(block) && block.align != align)
         {
             return Task::none();
         }
         self.begin_edit(EditKind::Other);
         for block in &mut self.doc.blocks[first..=last] {
-            if applicable(block.leaf) {
+            if matches!(block.leaf, Leaf::Paragraph | Leaf::Heading(_)) || block.is_render_only_block() {
                 block.align = align;
+                block.align_explicit = true;
             }
         }
         self.after_edit()

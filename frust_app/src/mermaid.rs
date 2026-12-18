@@ -218,6 +218,48 @@ fn draw_element(frame: &mut Frame, element: &SceneElement) {
     }
 }
 
+/// Whether `code` renders to a non-empty Mermaid scene (used by the live
+/// preview border of the diagram editor popup).
+pub fn mermaid_valid(code: &str) -> bool {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    mermaid::render_scene(trimmed).is_ok_and(|out| {
+        let b = out.layout.scene.bounds;
+        b.width > 0.0 && b.height > 0.0
+    })
+}
+
+/// Draws a Mermaid scene fitted and centred inside `bounds` for the live
+/// preview in the diagram editor popup.
+pub fn draw_preview(frame: &mut Frame, bounds: Rectangle, code: &str) -> bool {
+    let trimmed = code.trim();
+    let Ok(out) = mermaid::render_scene(trimmed) else {
+        return false;
+    };
+    let scene = &out.layout.scene;
+    let b = scene.bounds;
+    if !(b.width > 0.0 && b.height > 0.0) {
+        return false;
+    }
+    let s = (bounds.width / b.width)
+        .min(bounds.height / b.height)
+        .min(1.0)
+        .max(0.05);
+    frame.with_save(|f| {
+        f.translate(Vector {
+            x: bounds.x - b.x * s + (bounds.width - b.width * s) / 2.0,
+            y: bounds.y - b.y * s + (bounds.height - b.height * s) / 2.0,
+        });
+        f.scale(s);
+        for element in &scene.elements {
+            draw_element(f, element);
+        }
+    });
+    true
+}
+
 impl BlockRenderer for MermaidRenderer {
     fn languages(&self) -> Vec<String> {
         vec!["mermaid".to_string()]

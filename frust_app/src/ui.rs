@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use frust::{
     Align, Alignment, AnyView, Color, CrossAxisAlignment, CursorIcon, DragStartBehavior, EdgeInsets,
-    GestureDetector, OverlayPlacement, OverlaySide, Padding, SizedBox, Stack, StrokedIconSource,
-    View, WindowCommand, any, colored_box, column, container, divider, mouse_region,
-    overlay_portal, push_window_command, row, scroll_view, shortcuts,
+    GestureDetector, OverlayAlign, OverlayPlacement, OverlaySide, Padding, SizedBox, Stack,
+    StrokedIconSource, View, WindowCommand, any, colored_box, column, container, divider,
+    mouse_region, overlay_portal, push_window_command, row, scroll_view, shortcuts,
     window_drag_region,
 };
 use frust_markdown_editor::{BlockKind, ColumnAlign, Command, Event, TextAlign, markdown_editor};
@@ -20,7 +20,7 @@ use crate::app::{
 };
 use crate::i18n::{Lang, t};
 use crate::icons;
-use crate::model::{Dialog, DocMode, FormulaDialog, PasteMode, Popup, Tab};
+use crate::model::{Dialog, DocMode, FormulaDialog, MermaidDialog, PasteMode, Popup, Tab};
 use crate::theme::{self, Appearance, Palette};
 
 type FontWeight = frust::authoring::text::FontWeight;
@@ -55,6 +55,40 @@ pub fn root(state: &mut State) -> impl View<State> {
         .flex(1, container(workspace_view).fill(editor_bg))
         .child(any(status_bar(state, &pal)));
 
+    let editor_overlay: Option<AnyView<State>> = if state.formula_edit.is_some() {
+        Some(any(Padding(
+            inset(0.0, 222.0, 0.0, 0.0),
+            formula_editor_layer(state, &pal),
+        )))
+    } else if state.mermaid_edit.is_some() {
+        Some(any(Padding(
+            inset(0.0, 206.0, 0.0, 0.0),
+            mermaid_editor_layer(state, &pal),
+        )))
+    } else {
+        None
+    };
+    // The editor popup is hosted in an interactive overlay surface: every tap
+    // inside its rect is consumed by the surface (so clicking the preview or a
+    // button never falls through to the light-dismiss hook), while a press
+    // outside closes it without activating the document underneath.
+    let main = overlay_portal(main)
+        .overlay(editor_overlay)
+        .placement(
+            OverlayPlacement::on(OverlaySide::Top)
+                .align(OverlayAlign::End)
+                .offset(0.0)
+                .flip(false)
+                .padding(14.0),
+        )
+        .on_outside_tap(|s: &mut State| {
+            s.formula_edit = None;
+            s.mermaid_edit = None;
+        })
+        .on_escape(|s: &mut State| {
+            s.formula_edit = None;
+            s.mermaid_edit = None;
+        });
     let mut layers: Vec<AnyView<State>> = vec![any(main)];
     if let Some((mx, my)) = state.ribbon_menu {
         layers.push(any(
@@ -77,19 +111,6 @@ pub fn root(state: &mut State) -> impl View<State> {
     if let Some(dialog) = state.dialog.clone() {
         layers.push(any(scrim(&pal)));
         layers.push(any(dialog_layer(state, &pal, dialog)));
-    }
-    if state.formula_edit.is_some() {
-        layers.push(any(
-            GestureDetector(
-                colored_box::<State>()
-                    .fill(Color::from_rgba8(0, 0, 0, 0))
-                    .expand(),
-            )
-            .on_tap(|s: &mut State| {
-                s.formula_edit = None;
-            }),
-        ));
-        layers.push(any(formula_editor_layer(state, &pal)));
     }
     let root = Stack(layers);
 
@@ -118,9 +139,10 @@ pub fn root(state: &mut State) -> impl View<State> {
             let i = s.active;
             s.request_close(i);
         })
-        .on("Escape", "关闭公式编辑", |s: &mut State| {
-            if s.formula_edit.is_some() {
+        .on("Escape", "关闭公式/图形编辑", |s: &mut State| {
+            if s.formula_edit.is_some() || s.mermaid_edit.is_some() {
                 s.formula_edit = None;
+                s.mermaid_edit = None;
             }
         })
 }
@@ -4081,6 +4103,7 @@ fn pane_view(state: &mut State, pal: &Palette, kind: PaneKind) -> AnyView<State>
             let mut scrolled = false;
             let mut zoom_changed: Option<f32> = None;
             let mut formula_clicked: Option<FormulaDialog> = None;
+            let mut mermaid_clicked: Option<MermaidDialog> = None;
 
             if !consumed {
                 let doc = &mut s.docs[ai];
@@ -4120,6 +4143,13 @@ fn pane_view(state: &mut State, pal: &Palette, kind: PaneKind) -> AnyView<State>
                                 display: *display,
                                 tex: tex.clone(),
                                 valid: crate::formula::formula_valid(tex),
+                            });
+                        }
+                        Event::MermaidClicked { block, code } if kind == PaneKind::Primary => {
+                            mermaid_clicked = Some(MermaidDialog {
+                                block: *block,
+                                code: code.clone(),
+                                valid: crate::mermaid::mermaid_valid(code),
                             });
                         }
                         _ => {}
@@ -4193,9 +4223,17 @@ fn pane_view(state: &mut State, pal: &Palette, kind: PaneKind) -> AnyView<State>
 
             if let Some(dialog) = formula_clicked {
                 s.formula_edit = Some(dialog);
+                s.mermaid_edit = None;
                 s.popup = Popup::None;
                 // Focus the popup field and place the caret at the end of the code.
                 s.formula_focus.request();
+            }
+            if let Some(dialog) = mermaid_clicked {
+                s.mermaid_edit = Some(dialog);
+                s.formula_edit = None;
+                s.popup = Popup::None;
+                // Focus the popup field and place the caret at the end of the code.
+                s.mermaid_focus.request();
             }
             if changed || moved {
                 s.sync_table_tab();
@@ -4657,6 +4695,164 @@ fn apply_formula_text(s: &mut State, value: String) {
     s.formula_edit = Some(dialog);
 }
 
+fn apply_mermaid_text(s: &mut State, value: String) {
+    let Some(mut dialog) = s.mermaid_edit.clone() else {
+        return;
+    };
+    dialog.code = value;
+    dialog.valid = crate::mermaid::mermaid_valid(&dialog.code);
+    let ai = s.active_index();
+    let doc = &mut s.docs[ai];
+    doc.editor.set_mermaid(dialog.block, &dialog.code);
+    doc.sync_mirror();
+    doc.sync_split_from_primary();
+    s.mermaid_edit = Some(dialog);
+}
+
+fn apply_custom_align(s: &mut State, block: usize, align: TextAlign) {
+    let ai = s.active_index();
+    let doc = &mut s.docs[ai];
+    doc.editor.set_block_align(block, align);
+    doc.sync_mirror();
+    doc.sync_split_from_primary();
+}
+
+fn editor_alignment_row(
+    state: &State,
+    block: usize,
+    pal: &Palette,
+    prefix: &str,
+) -> AnyView<State> {
+    let lang = state.lang;
+    let hover = state.hover.clone();
+    let align = state
+        .docs
+        .get(state.active_index())
+        .and_then(|d| d.editor.doc.blocks.get(block))
+        .map(|b| b.align)
+        .unwrap_or(TextAlign::Center);
+    any(row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .gap(6.0)
+        .child(any(text(t(lang, "对齐")).size(11.5).color(pal.muted)))
+        .child(any(bar_btn(
+            t(lang, "左对齐").to_string(),
+            format!("{prefix}-align-left"),
+            align == TextAlign::Left,
+            &hover,
+            pal,
+            move |s| apply_custom_align(s, block, TextAlign::Left),
+        )))
+        .child(any(bar_btn(
+            t(lang, "居中").to_string(),
+            format!("{prefix}-align-center"),
+            align == TextAlign::Center,
+            &hover,
+            pal,
+            move |s| apply_custom_align(s, block, TextAlign::Center),
+        )))
+        .child(any(bar_btn(
+            t(lang, "右对齐").to_string(),
+            format!("{prefix}-align-right"),
+            align == TextAlign::Right,
+            &hover,
+            pal,
+            move |s| apply_custom_align(s, block, TextAlign::Right),
+        ))))
+}
+
+struct MermaidPreview {
+    code: String,
+    error: Color,
+}
+
+struct MermaidPreviewWidget {
+    code: String,
+    error: Color,
+}
+
+impl<State: 'static> View<State> for MermaidPreview {
+    type Element = MermaidPreviewWidget;
+
+    fn build(&self, _ctx: &mut frust::authoring::BuildCtx<'_>) -> MermaidPreviewWidget {
+        MermaidPreviewWidget {
+            code: self.code.clone(),
+            error: self.error,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut MermaidPreviewWidget,
+        _ctx: &mut frust::authoring::BuildCtx<'_>,
+    ) -> frust::authoring::ChangeFlags {
+        let mut flags = frust::authoring::ChangeFlags::NONE;
+        if prev.code != self.code {
+            element.code = self.code.clone();
+            flags |= frust::authoring::ChangeFlags::PAINT;
+        }
+        if prev.error != self.error {
+            element.error = self.error;
+            flags |= frust::authoring::ChangeFlags::PAINT;
+        }
+        flags
+    }
+}
+
+impl frust::authoring::Widget for MermaidPreviewWidget {
+    fn layout(
+        &mut self,
+        _ctx: &mut frust::authoring::LayoutCtx,
+        bc: &frust::authoring::BoxConstraints,
+    ) -> frust::kurbo::Size {
+        bc.constrain(frust::kurbo::Size::new(520.0, 170.0))
+    }
+
+    fn paint(
+        &mut self,
+        ctx: &mut frust::authoring::PaintCtx,
+        scene: &mut dyn frust::authoring::PaintScene,
+    ) {
+        use frust_markdown_editor::extension::{
+            Font, Point as FPoint, Rectangle as FRect, Text as FText, TextAlign as FAlign,
+            TextBaseline as FBaseline,
+        };
+        let origin = ctx.origin();
+        let size = ctx.size();
+        let (w, h) = (size.width as f32, size.height as f32);
+        let core = |c: Color| {
+            let v = c.to_rgba8();
+            frust_markdown_editor::Color::from_rgba8(v.r, v.g, v.b, v.a as f32 / 255.0)
+        };
+        let error = core(self.error);
+        let mut frame =
+            frust_markdown_editor::preview_frame(frust_markdown_editor::geometry::Size::new(w, h));
+        let bounds = FRect {
+            x: 12.0,
+            y: 10.0,
+            width: (w - 24.0).max(10.0),
+            height: (h - 20.0).max(10.0),
+        };
+        let drawn = crate::mermaid::draw_preview(&mut frame, bounds, &self.code);
+        if !drawn {
+            frame.fill_text(FText {
+                content: "Mermaid 语法错误".to_string(),
+                position: FPoint::new(w / 2.0, h / 2.0 - 9.0),
+                color: error,
+                size: 13.5,
+                line_height: Some(18.0),
+                font: Font::Sans,
+                align_x: FAlign::Center,
+                align_y: FBaseline::Top,
+            });
+        }
+        scene.push_transform(frust::kurbo::Affine::translate((origin.x, origin.y)));
+        frust_markdown_editor::replay_preview_frame(&frame, scene);
+        scene.pop_transform();
+    }
+}
+
 struct FormulaPreview {
     tex: String,
     ink: Color,
@@ -4759,6 +4955,14 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     let Some(dialog) = state.formula_edit.clone() else {
         return any(colored_box::<State>().fill(clear()));
     };
+    let lang = state.lang;
+    // Alignment (left / centre / right) applies to block formulas / diagrams;
+    // an inline `$…$` formula follows its paragraph's own alignment.
+    let align_row = if dialog.display {
+        Some(editor_alignment_row(state, dialog.block, pal, "formula"))
+    } else {
+        None
+    };
     let p = *pal;
     let panel_w = 560.0_f64;
     let red = Color::from_rgba8(220, 38, 38, 255);
@@ -4768,7 +4972,7 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
         .cross_axis(CrossAxisAlignment::Center)
         .gap(8.0)
         .child(any(
-            text("公式编辑")
+            text(t(lang, "公式编辑"))
                 .size(14.5)
                 .color(p.text)
                 .weight(FontWeight::SEMI_BOLD),
@@ -4815,7 +5019,90 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     .radius(8.0)
     .border(border_color, if dialog.valid { 1.0 } else { 1.5 });
 
-    let hint = text("输入会实时更新正文语法错误时节点处会显示红框提示")
+    let hint = text(t(lang, "输入会实时更新正文语法错误时节点处会显示红框提示"))
+        .size(11.0)
+        .color(p.muted);
+
+    let mut col = column()
+        .cross_axis(CrossAxisAlignment::Stretch)
+        .gap(10.0)
+        .child(any(header))
+        .child(any(SizedBox(Some(panel_w - 40.0), Some(158.0)).child(input_box)))
+        .child(any(preview_box));
+    if let Some(align_row) = align_row {
+        col = col.child(any(align_row));
+    }
+    let col = col.child(any(hint));
+
+    let panel = container(Padding(inset(20.0, 16.0, 20.0, 16.0), col))
+        .fill(p.paper)
+        .radius(12.0)
+        .border(p.border, 1.0);
+    any(SizedBox(Some(panel_w), None).child(panel))
+}
+
+fn mermaid_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
+    let Some(dialog) = state.mermaid_edit.clone() else {
+        return any(colored_box::<State>().fill(clear()));
+    };
+    let lang = state.lang;
+    let align_row = editor_alignment_row(state, dialog.block, pal, "mermaid");
+    let p = *pal;
+    let panel_w = 560.0_f64;
+    let red = Color::from_rgba8(220, 38, 38, 255);
+    let border_color = if dialog.valid { p.border } else { red };
+
+    let header_left = row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .gap(8.0)
+        .child(any(
+            text(t(lang, "图形编辑"))
+                .size(14.5)
+                .color(p.text)
+                .weight(FontWeight::SEMI_BOLD),
+        ))
+        .child(any(text("Mermaid").size(11.5).color(p.muted)));
+    let close = hover_wrap(
+        any(
+            GestureDetector(container(Padding(
+                inset(7.0, 2.0, 7.0, 4.0),
+                text("×").size(19.0).color(p.muted),
+            )))
+            .on_tap(|s: &mut State| {
+                s.mermaid_edit = None;
+            }),
+        ),
+        "mermaid-close".into(),
+    );
+    let header = row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .main_axis(frust::MainAxisAlignment::SpaceBetween)
+        .child(any(header_left))
+        .child(close);
+
+    let input = text_input(dialog.code.clone(), |s: &mut State, v: String| {
+        apply_mermaid_text(s, v)
+    })
+    .multiline(7)
+    .focus_handle(state.mermaid_focus.clone());
+    let input_box = container(Padding(inset(10.0, 10.0, 10.0, 10.0), input))
+        .fill(p.panel)
+        .radius(8.0)
+        .border(p.border, 1.0);
+
+    let preview = MermaidPreview {
+        code: dialog.code.clone(),
+        error: red,
+    };
+    let preview_box = container(Padding(
+        inset(0.0, 0.0, 0.0, 0.0),
+        SizedBox(Some(panel_w - 40.0), Some(170.0)).child(any(preview)),
+    ))
+    .fill(p.paper)
+    .radius(8.0)
+    .border(border_color, if dialog.valid { 1.0 } else { 1.5 });
+
+    let hint = text(t(lang, "输入会实时更新正文语法错误时节点处会显示红框提示"))
         .size(11.0)
         .color(p.muted);
 
@@ -4825,17 +5112,14 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
         .child(any(header))
         .child(any(SizedBox(Some(panel_w - 40.0), Some(158.0)).child(input_box)))
         .child(any(preview_box))
+        .child(any(align_row))
         .child(any(hint));
 
     let panel = container(Padding(inset(20.0, 16.0, 20.0, 16.0), col))
         .fill(p.paper)
         .radius(12.0)
         .border(p.border, 1.0);
-    let floating = SizedBox(Some(panel_w), None).child(panel);
-    any(Align(
-        Alignment::TOP_RIGHT,
-        Padding(inset(0.0, 236.0, 14.0, 0.0), floating),
-    ))
+    any(SizedBox(Some(panel_w), None).child(panel))
 }
 
 fn dialog_layer(state: &State, pal: &Palette, dialog: Dialog) -> AnyView<State> {

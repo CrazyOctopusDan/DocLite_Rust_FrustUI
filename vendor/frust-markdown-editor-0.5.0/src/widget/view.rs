@@ -469,6 +469,8 @@ pub struct EditorWidget {
     hover_point: Option<Point>,
     /// Formula under the pointer (index into `layout.formulas`).
     hovered_formula: Option<usize>,
+    /// Mermaid diagram under the pointer (index into `layout.diagrams`).
+    hovered_diagram: Option<usize>,
     menu: Option<OpenMenu>,
     /// The context menu entry under the pointer.
     context_hover: Option<usize>,
@@ -524,6 +526,7 @@ impl<State: 'static> View<State> for EditorView<State> {
             hovered: None,
             hover_point: None,
             hovered_formula: None,
+            hovered_diagram: None,
             menu: None,
             context_hover: None,
             second_touch: None,
@@ -1272,6 +1275,27 @@ impl EditorWidget {
             if on_formula_line {
                 return EventResult::Handled;
             }
+            // Same interaction rule for rendered Mermaid diagrams: only the
+            // diagram's popup edits them; the rest of its line does nothing.
+            if let Some(index) = self.page.layout.diagram_at(x, y)
+                && let Some(diagram) = self.page.layout.diagrams.get(index)
+            {
+                let action = Inner::MermaidClicked {
+                    block: diagram.block,
+                    code: diagram.code.clone(),
+                };
+                ctx.request_focus();
+                self.dispatch(ctx, action);
+                return EventResult::Handled;
+            }
+            let on_diagram_line = self.page.layout.diagrams.iter().any(|d| {
+                self.page.layout.lines.iter().any(|line| {
+                    line.block == d.block && y >= line.y && y <= line.y + line.height
+                })
+            });
+            if on_diagram_line {
+                return EventResult::Handled;
+            }
         }
 
         // Text.
@@ -1462,6 +1486,18 @@ impl EditorWidget {
             self.hovered_formula = formula;
             changed = true;
         }
+        let diagram = if self.page.read_only {
+            None
+        } else {
+            self.hover_point.and_then(|local| {
+                let (x, y) = self.to_document(local);
+                self.page.layout.diagram_at(x, y)
+            })
+        };
+        if diagram != self.hovered_diagram {
+            self.hovered_diagram = diagram;
+            changed = true;
+        }
         let size = self.page_rect.size();
         let on_scrollbar = |local: Option<Point>| {
             let (vertical, horizontal) = scrollbars(&self.page, size);
@@ -1477,7 +1513,7 @@ impl EditorWidget {
             ctx.request_redraw();
         }
 
-        if hovered.is_some() || self.hovered_formula.is_some() {
+        if hovered.is_some() || self.hovered_formula.is_some() || self.hovered_diagram.is_some() {
             ctx.set_cursor(CursorIcon::Pointer);
         } else if let Some(local) = self.hover_point {
             if on_scrollbar(Some(local)) {
@@ -2003,7 +2039,10 @@ impl EditorWidget {
         // Selection and caret.
         let mut overlay = draw::frame(rect.size());
         render::draw_selection(&mut overlay, &page.layout, page.sel, &page.palette);
-        if page.typing() && self.caret_phase().0 {
+        if page.typing()
+            && self.caret_phase().0
+            && !page.layout.is_render_only_block(page.sel.head.block)
+        {
             render::draw_caret(&mut overlay, &page.layout, page.sel, &page.palette);
         }
         if !page.read_only
@@ -2014,6 +2053,15 @@ impl EditorWidget {
             && let Some(formula) = page.layout.formulas.get(index)
         {
             draw_formula_hover(&mut overlay, formula, &page.palette);
+        }
+        if !page.read_only
+            && let Some(local_page) = self.hover_point
+            && let Some(index) = page
+                .layout
+                .diagram_at(local_page.x + sx, local_page.y + sy)
+            && let Some(diagram) = page.layout.diagrams.get(index)
+        {
+            draw_diagram_hover(&mut overlay, diagram, &page.palette);
         }
         draw::replay(overlay.ops(), scene, Some(visible));
         scene.pop_transform();
@@ -2313,6 +2361,7 @@ impl Widget for EditorWidget {
             self.hovered = None;
             self.hover_point = None;
             self.hovered_formula = None;
+            self.hovered_diagram = None;
         }
 
         let origin = ctx.origin();
@@ -2426,10 +2475,40 @@ impl Widget for EditorWidget {
 /// Light-blue hover frame and "点击编辑公式" hint over a rendered formula.
 fn draw_formula_hover(frame: &mut draw::Frame, formula: &crate::layout::FormulaHit, palette: &Palette) {
     let (px, py) = if formula.display { (4.0, 4.0) } else { (6.0, 4.0) };
-    let x = formula.x - px;
-    let y = formula.y - py;
-    let w = formula.w + 2.0 * px;
-    let h = formula.h + 2.0 * py;
+    draw_custom_hover(
+        frame,
+        formula.x - px,
+        formula.y - py,
+        formula.w + 2.0 * px,
+        formula.h + 2.0 * py,
+        "点击编辑公式",
+        palette,
+    );
+}
+
+/// Light-blue hover frame and "点击编辑图形" hint over a rendered Mermaid diagram.
+fn draw_diagram_hover(frame: &mut draw::Frame, diagram: &crate::layout::DiagramHit, palette: &Palette) {
+    let (px, py) = (4.0, 4.0);
+    draw_custom_hover(
+        frame,
+        diagram.x - px,
+        diagram.y - py,
+        diagram.w + 2.0 * px,
+        diagram.h + 2.0 * py,
+        "点击编辑图形",
+        palette,
+    );
+}
+
+fn draw_custom_hover(
+    frame: &mut draw::Frame,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    palette: &Palette,
+) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
@@ -2466,7 +2545,6 @@ fn draw_formula_hover(frame: &mut draw::Frame, formula: &crate::layout::FormulaH
     }
 
     // Hint label at the lower right.
-    let label = "点击编辑公式";
     let font_size = 11.5;
     let face = fonts::Face::Sans;
     let text_w = frame.measure_text(label, face, font_size);
