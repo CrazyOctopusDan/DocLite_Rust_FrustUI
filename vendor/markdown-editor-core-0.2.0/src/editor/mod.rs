@@ -1245,7 +1245,7 @@ impl EditorCore {
         let custom = |index: usize, width: f32, max_height: f32| {
             self.measure_block(index, width, max_height)
         };
-        let layout = compute_layout(
+        let mut layout = compute_layout(
             &self.doc,
             &self.fonts,
             &self.style,
@@ -1257,6 +1257,7 @@ impl EditorCore {
                 custom: &custom,
             },
         );
+        layout.source_mode = self.mode == Mode::Source;
         *self.layout.borrow_mut() = Arc::new(layout);
         *self.scene.borrow_mut() = None;
         self.layout_generation.set(self.layout_generation.get() + 1);

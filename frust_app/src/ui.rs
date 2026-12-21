@@ -582,7 +582,7 @@ impl frust::authoring::Widget for AdaptiveRowWidget {
             .iter_mut()
             .map(|pod| pod.layout_child(ctx, &measure_bc))
             .collect();
-        let gap = self.gap;
+        let gap = self.gap.max(0.0);
         let row_content_w = |range: std::ops::Range<usize>| -> f64 {
             let cnt = range.len();
             if cnt == 0 {
@@ -594,121 +594,156 @@ impl frust::authoring::Widget for AdaptiveRowWidget {
             }
             w + gap * (cnt.saturating_sub(1)) as f64
         };
-        let natural_inner = row_content_w(0..n);
+        let sum_w: f64 = sizes.iter().map(|s| s.width).sum();
+        let natural_inner = sum_w + gap * (n.saturating_sub(1)) as f64;
         let natural_w = self.pad_l + natural_inner + self.pad_r;
         let max_child_h = sizes.iter().fold(0.0_f64, |m, s| m.max(s.height));
         // Two wrapped rows must fit inside the 63 px content band; tall custom
         // cells (paste select, zoom readout, about card) stay single-row.
         let wrap_allowed = n > 1 && sizes.iter().all(|s| s.height <= 34.5);
-        let mut best_k = n;
-        let mut min_w = natural_w;
-        if wrap_allowed {
-            for k in 1..n {
-                let w = row_content_w(0..k)
-                    .max(row_content_w(k..n))
-                    + self.pad_l
-                    + self.pad_r;
-                if w + 0.01 < min_w {
-                    min_w = w;
-                    best_k = k;
-                }
-            }
-        }
-        self.min_widths
-            .borrow_mut()
-            .insert(self.group.clone(), min_w.max(RIBBON_GROUP_MIN_WIDTH));
-
         let avail_w = if bc.max().width.is_finite() {
             bc.max().width
         } else {
             f64::INFINITY
         };
         let force_two = self.force_two_row && wrap_allowed;
-        let wrap = force_two || (wrap_allowed && avail_w + 0.5 < natural_w);
-        if !wrap {
-            let mut x = self.pad_l;
-            for (i, pod) in self.children.iter_mut().enumerate() {
-                pod.set_origin(Point::new(x, self.top_pad));
-                x += sizes[i].width + gap;
-            }
-            return Size::new(natural_w, self.top_pad + max_child_h);
-        }
 
-        // Build row partitions (contiguous ranges of button indices).
-        let mut rows: Vec<Vec<usize>> = Vec::new();
         if force_two {
-            rows.push((0..best_k).collect());
-            rows.push((best_k..n).collect());
-        } else {
-            let inner_avail = (avail_w - self.pad_l - self.pad_r).max(1.0);
-            let mut cur: Vec<usize> = Vec::new();
-            let mut cur_w = 0.0;
-            for i in 0..n {
-                let w = sizes[i].width;
-                let next_w = if cur.is_empty() { w } else { cur_w + gap + w };
-                if !cur.is_empty() && next_w > inner_avail + 0.01 {
-                    rows.push(std::mem::take(&mut cur));
-                    cur_w = 0.0;
+            // Explicit "两行" layout: split the buttons into two balanced
+            // rows. Extra group width is shared evenly between the buttons of
+            // each row, so a resized group keeps an even rhythm.
+            let mut best_k = 1;
+            let mut best_w = f64::INFINITY;
+            for k in 1..n {
+                let w = row_content_w(0..k)
+                    .max(row_content_w(k..n))
+                    + self.pad_l
+                    + self.pad_r;
+                if w + 0.01 < best_w {
+                    best_w = w;
+                    best_k = k;
                 }
-                cur_w = if cur.is_empty() { w } else { cur_w + gap + w };
-                cur.push(i);
             }
-            if !cur.is_empty() {
-                rows.push(cur);
+            if !best_w.is_finite() {
+                best_w = natural_w;
             }
-            if rows.len() > 2 {
-                rows = vec![(0..best_k).collect(), (best_k..n).collect()];
-            }
-        }
-        let row_gap = 3.0;
-        let row_ws: Vec<f64> = rows
-            .iter()
-            .map(|r| {
-                r.iter().map(|&i| sizes[i].width).sum::<f64>()
-                    + gap * (r.len().saturating_sub(1)) as f64
-            })
-            .collect();
-        let row_hs: Vec<f64> = rows
-            .iter()
-            .map(|r| r.iter().fold(0.0_f64, |m, &i| m.max(sizes[i].height)))
-            .collect();
-        let max_row_w = row_ws.iter().fold(0.0_f64, |m, w| m.max(*w));
-        let total_h =
-            row_hs.iter().sum::<f64>() + row_gap * (rows.len().saturating_sub(1)) as f64;
-        let row_ys: Vec<f64> = if total_h <= content_h {
-            let mut ys = Vec::with_capacity(rows.len());
-            let mut y = ((content_h - total_h) / 2.0).max(0.0);
-            for h in &row_hs {
-                ys.push(y);
-                y += h + row_gap;
-            }
-            ys
-        } else {
-            // Standard 32 px buttons: two rows total 64 px in a 63 px band;
-            // tuck the second row 1 px up under the first (icons stay clear).
-            let mut ys = Vec::with_capacity(rows.len());
-            for (ri, h) in row_hs.iter().enumerate() {
-                ys.push(if ri == 0 { 0.0 } else { (content_h - h).max(0.0) });
-            }
-            ys
-        };
-        for (ri, row) in rows.iter().enumerate() {
-            let mut x = self.pad_l
-                + if self.center_rows {
-                    ((max_row_w - row_ws[ri]) / 2.0).max(0.0)
+            self.min_widths
+                .borrow_mut()
+                .insert(self.group.clone(), (best_w + 1.0).max(RIBBON_GROUP_MIN_WIDTH));
+
+            let rows: Vec<Vec<usize>> = vec![
+                (0..best_k).collect(),
+                (best_k..n).collect(),
+            ];
+            let row_gap = 3.0;
+            let row_ws: Vec<f64> = rows
+                .iter()
+                .map(|r| {
+                    r.iter().map(|&i| sizes[i].width).sum::<f64>()
+                        + gap * (r.len().saturating_sub(1)) as f64
+                })
+                .collect();
+            let row_hs: Vec<f64> = rows
+                .iter()
+                .map(|r| r.iter().fold(0.0_f64, |m, &i| m.max(sizes[i].height)))
+                .collect();
+            let max_row_w = row_ws.iter().fold(0.0_f64, |m, w| m.max(*w));
+            let total_h =
+                row_hs.iter().sum::<f64>() + row_gap * (rows.len().saturating_sub(1)) as f64;
+            let row_ys: Vec<f64> = if total_h <= content_h {
+                let mut ys = Vec::with_capacity(rows.len());
+                let mut y = ((content_h - total_h) / 2.0).max(0.0);
+                for h in &row_hs {
+                    ys.push(y);
+                    y += h + row_gap;
+                }
+                ys
+            } else {
+                // Standard 32 px buttons: two rows total 64 px in a 63 px band;
+                // tuck the second row 1 px up under the first (icons stay clear).
+                let mut ys = Vec::with_capacity(rows.len());
+                for (ri, h) in row_hs.iter().enumerate() {
+                    ys.push(if ri == 0 { 0.0 } else { (content_h - h).max(0.0) });
+                }
+                ys
+            };
+            let avail_inner = if avail_w.is_finite() {
+                (avail_w - self.pad_l - self.pad_r).max(0.0)
+            } else {
+                f64::INFINITY
+            };
+            let used_inner = if avail_inner.is_finite() {
+                avail_inner.max(max_row_w)
+            } else {
+                max_row_w
+            };
+            for (ri, row) in rows.iter().enumerate() {
+                let extra = if used_inner + 0.01 > row_ws[ri] {
+                    used_inner - row_ws[ri]
                 } else {
                     0.0
                 };
-            let y = row_ys[ri];
-            for &i in row {
-                self.children[i].set_origin(Point::new(x, y));
-                x += sizes[i].width + gap;
+                let row_gap_x = if row.len() > 1 {
+                    gap + extra / (row.len().saturating_sub(1)) as f64
+                } else {
+                    gap
+                };
+                let row_span = if row.len() > 1 {
+                    row_ws[ri] + extra
+                } else {
+                    row_ws[ri]
+                };
+                let mut x = self.pad_l
+                    + if self.center_rows {
+                        ((used_inner - row_span) / 2.0).max(0.0)
+                    } else {
+                        0.0
+                    };
+                let y = row_ys[ri];
+                for &i in row {
+                    self.children[i].set_origin(Point::new(x, y));
+                    x += sizes[i].width + row_gap_x;
+                }
             }
+            return Size::new(
+                self.pad_l + used_inner + self.pad_r,
+                content_h,
+            );
         }
-        Size::new(
-            self.pad_l + max_row_w + self.pad_r,
-            content_h,
-        )
+
+        // Standard single-row layout. Buttons are spread evenly over the
+        // group's available width: extra width enlarges every gap equally,
+        // while dragging narrower compresses the gaps down to `min_gap`.
+        // The published minimum width lets the resize handle stop once the
+        // gaps reach that minimum instead of wrapping into a second row.
+        let min_gap = gap.min(1.0);
+        let min_inner = sum_w + min_gap * (n.saturating_sub(1)) as f64;
+        let min_w = self.pad_l + min_inner + self.pad_r;
+        self.min_widths
+            .borrow_mut()
+            .insert(self.group.clone(), (min_w + 1.0).max(RIBBON_GROUP_MIN_WIDTH));
+
+        let (used_w, eff_gap) = if avail_w.is_finite() {
+            let w = avail_w.max(min_w);
+            let inner = (w - self.pad_l - self.pad_r).max(min_inner);
+            let g = if n > 1 {
+                ((inner - sum_w) / (n.saturating_sub(1)) as f64).max(min_gap)
+            } else {
+                gap
+            };
+            (
+                self.pad_l + sum_w + g * (n.saturating_sub(1)) as f64 + self.pad_r,
+                g,
+            )
+        } else {
+            (natural_w, gap)
+        };
+        let mut x = self.pad_l;
+        for (i, pod) in self.children.iter_mut().enumerate() {
+            pod.set_origin(Point::new(x, self.top_pad));
+            x += sizes[i].width + eff_gap;
+        }
+        Size::new(used_w, self.top_pad + max_child_h)
     }
 
     fn paint(
@@ -3801,13 +3836,19 @@ fn compare_toggle(
     let body = SizedBox(Some(54.0), Some(24.0)).child(
         container(
             GestureDetector(
-                Padding(
-                    inset(7.0, 0.0, 7.0, 0.0),
-                    row()
-                        .cross_axis(CrossAxisAlignment::Center)
-                        .gap(4.0)
-                        .child(any(frust::icon(icon).size(13.0).stroke_width(2.0).color(fg)))
-                        .child(any(text(label).size(11.0).color(fg))),
+                Align(
+                    // Optically centre the glyph ink: the text line box sits a
+                    // little high inside the 24 px pill, so nudge it up from
+                    // geometric centre.
+                    Alignment::new(0.0, -0.5),
+                    Padding(
+                        inset(7.0, 0.0, 7.0, 0.0),
+                        row()
+                            .cross_axis(CrossAxisAlignment::Center)
+                            .gap(4.0)
+                            .child(any(frust::icon(icon).size(13.0).stroke_width(2.0).color(fg)))
+                            .child(any(text(label).size(11.0).color(fg))),
+                    ),
                 ),
             )
             .on_tap(on_press),
@@ -4258,7 +4299,7 @@ fn pane_view(state: &mut State, pal: &Palette, kind: PaneKind) -> AnyView<State>
                     s.compare_side = CompareSide::Render;
                     s.apply_compare_zoom();
                 }
-                if scrolled {
+                if scrolled && zoom_changed.is_none() {
                     s.sync_compare_scroll(CompareSide::Render);
                 }
                 return;
@@ -4364,7 +4405,7 @@ fn pane_view(state: &mut State, pal: &Palette, kind: PaneKind) -> AnyView<State>
                         if changed {
                             s.refresh_compare_mirror();
                         }
-                        if scrolled {
+                        if scrolled && zoom_changed.is_none() {
                             s.sync_compare_scroll(CompareSide::Source);
                         }
                     } else {

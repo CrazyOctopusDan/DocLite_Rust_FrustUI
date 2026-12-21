@@ -292,6 +292,8 @@ pub struct Layout {
     pub fill: bool,
     /// Continuous paper: fixed sheets touching each other with no gap.
     pub continuous: bool,
+    /// Markdown source mode: page margin guides are hidden.
+    pub source_mode: bool,
     /// Zoom factor the layout was computed at.
     pub zoom: f32,
     /// Content margins inside a page (zoomed, after shrinking to fit).

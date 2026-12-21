@@ -1,0 +1,7 @@
+[build]
+rustflags = [
+  "--remap-path-prefix=D:\\PC_DATA\\workspace\\DocLite_FrustUI=.",
+  "--remap-path-prefix=C:\\doclite_build_target=target",
+  "--remap-path-prefix=C:\\Users\\Dell\\.cargo=cargo",
+  "--remap-path-prefix=C:\\Users\\Dell\\.rustup=rustc",
+]

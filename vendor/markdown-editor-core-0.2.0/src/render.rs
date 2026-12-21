@@ -120,7 +120,11 @@ pub fn draw_pages(frame: &mut Frame, layout: &Layout, palette: &Palette) {
             );
         }
     }
-    draw_margin_marks(frame, layout, palette);
+    // Margin guides belong to distinct pages only: the continuous-sheet mode
+    // (pagination off) and fill layouts (Markdown source mode) hide them.
+    if !layout.continuous && !layout.source_mode {
+        draw_margin_marks(frame, layout, palette);
+    }
 }
 
 /// L-shaped margin guides at the four content corners of every page
