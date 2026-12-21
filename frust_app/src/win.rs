@@ -34,6 +34,85 @@ mod imp {
         fn GlobalLock(handle: Handle) -> *mut c_void;
         fn GlobalUnlock(handle: Handle) -> Bool;
         fn GlobalSize(handle: Handle) -> usize;
+        fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> Bool;
+        fn GetModuleHandleW(name: *const u16) -> isize;
+        fn LoadImageW(
+            instance: isize,
+            name: *const u16,
+            kind: u32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> Handle;
+        fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn SetClassLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
+    }
+
+    /// Find the app's real top-level window. `EnumWindows` also visits
+    /// winit's tiny "Winit Thread Event Target" helper, so pick the largest
+    /// visible window that belongs to this process.
+    unsafe extern "system" fn enum_main_proc(hwnd: Hwnd, lparam: isize) -> Bool {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid != unsafe { GetCurrentProcessId() } || unsafe { IsWindowVisible(hwnd) } == 0 {
+            return 1;
+        }
+        let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return 1;
+        }
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        if w < 200 || h < 100 {
+            return 1;
+        }
+        let slot = unsafe { &mut *(lparam as *mut (Hwnd, i32)) };
+        let area = w * h;
+        if area > slot.1 {
+            slot.0 = hwnd;
+            slot.1 = area;
+        }
+        1
+    }
+
+    fn main_window() -> Option<Hwnd> {
+        let mut best: (Hwnd, i32) = (0, 0);
+        unsafe { EnumWindows(enum_main_proc, &mut best as *mut (Hwnd, i32) as isize) };
+        (best.0 != 0).then_some(best.0)
+    }
+
+    /// Replace the RGBA HICON winit creates at window creation with the
+    /// multi-resolution icons embedded from `assets/doclite.ico`, and also put
+    /// them on the window class. Windows 11's taskbar resolves the window icon
+    /// at its own DPI; a standard 32/48px resource icon (plus the class-icon
+    /// fallback) is what the shell reliably draws, instead of its generic
+    /// executable fallback.
+    pub fn install_taskbar_icon() -> bool {
+        const WM_SETICON: u32 = 0x0080;
+        const IMAGE_ICON: u32 = 1;
+        const GCLP_HICON: i32 = -14;
+        const GCLP_HICONSM: i32 = -34;
+        let Some(hwnd) = main_window() else {
+            return false;
+        };
+        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        if instance == 0 {
+            return false;
+        }
+        // build.rs embeds assets/doclite.ico as resource id 1.
+        let small = unsafe { LoadImageW(instance, 1 as *const u16, IMAGE_ICON, 32, 32, 0) };
+        let big = unsafe { LoadImageW(instance, 1 as *const u16, IMAGE_ICON, 48, 48, 0) };
+        if big == 0 && small == 0 {
+            return false;
+        }
+        let small = if small != 0 { small } else { big };
+        let big = if big != 0 { big } else { small };
+        unsafe {
+            SendMessageW(hwnd, WM_SETICON, 0, small);
+            SendMessageW(hwnd, WM_SETICON, 1, big);
+            SetClassLongPtrW(hwnd, GCLP_HICON, big);
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, small);
+        }
+        true
     }
 
     unsafe extern "system" fn enum_proc(hwnd: Hwnd, lparam: isize) -> Bool {
@@ -134,7 +213,12 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{client_logical_size, clipboard_html};
+pub use imp::{client_logical_size, clipboard_html, install_taskbar_icon};
+
+#[cfg(not(windows))]
+pub fn install_taskbar_icon() -> bool {
+    false
+}
 
 #[cfg(not(windows))]
 pub fn client_logical_size() -> Option<(f32, f32)> {

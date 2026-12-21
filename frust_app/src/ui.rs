@@ -114,7 +114,7 @@ pub fn root(state: &mut State) -> impl View<State> {
     }
     let root = Stack(layers);
 
-    shortcuts(root)
+    let shortcuts_view = shortcuts(root)
         .on("Mod+N", "新建", |s: &mut State| s.new_blank())
         .on("Mod+O", "打开", |s: &mut State| s.open_files())
         .on("Mod+S", "保存", |s: &mut State| {
@@ -144,7 +144,17 @@ pub fn root(state: &mut State) -> impl View<State> {
                 s.formula_edit = None;
                 s.mermaid_edit = None;
             }
-        })
+        });
+    FileDropTarget {
+        child: any(shortcuts_view),
+        on_drop: Rc::new(|s: &mut State, paths: Vec<std::path::PathBuf>| {
+            for path in paths {
+                if path.is_file() {
+                    s.open_path(path);
+                }
+            }
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1884,6 +1894,95 @@ const RIBBON_CHROME_TOP: f64 = 37.0;
 /// panel). It intercepts secondary-button pointer downs so a right-click
 /// anywhere on the ribbon opens the context menu at the cursor, then forwards
 /// every other event to the real ribbon.
+/// Full-window OS file-drop target: dropping one or more files onto the window
+/// opens them through the same path as File → Open.
+struct FileDropTarget<State: 'static> {
+    child: AnyView<State>,
+    on_drop: frust::authoring::TypedArgCallback<State, Vec<std::path::PathBuf>>,
+}
+
+struct FileDropTargetWidget {
+    child: frust::authoring::ChildPod,
+    on_drop: frust::authoring::ErasedArgCallback<Vec<std::path::PathBuf>>,
+}
+
+impl<State: 'static> frust::View<State> for FileDropTarget<State> {
+    type Element = FileDropTargetWidget;
+
+    fn build(&self, ctx: &mut frust::authoring::BuildCtx<'_>) -> FileDropTargetWidget {
+        FileDropTargetWidget {
+            child: frust::authoring::build_child(&self.child, ctx),
+            on_drop: frust::authoring::erase_callback_arg(&self.on_drop),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut FileDropTargetWidget,
+        ctx: &mut frust::authoring::BuildCtx<'_>,
+    ) -> frust::authoring::ChangeFlags {
+        element.on_drop = frust::authoring::erase_callback_arg(&self.on_drop);
+        frust::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
+    }
+
+    fn teardown(&self, element: &mut FileDropTargetWidget, ctx: &mut frust::authoring::BuildCtx<'_>) {
+        frust::authoring::teardown_child(&self.child, &mut element.child, ctx);
+    }
+}
+
+impl frust::authoring::Widget for FileDropTargetWidget {
+    fn layout(
+        &mut self,
+        ctx: &mut frust::authoring::LayoutCtx,
+        bc: &frust::authoring::BoxConstraints,
+    ) -> frust::kurbo::Size {
+        self.child.set_origin(frust::kurbo::Point::ZERO);
+        self.child.layout_child(ctx, bc)
+    }
+
+    fn paint(
+        &mut self,
+        ctx: &mut frust::authoring::PaintCtx,
+        scene: &mut dyn frust::authoring::PaintScene,
+    ) {
+        self.child.paint_child(ctx, scene);
+    }
+
+    fn event(
+        &mut self,
+        ctx: &mut frust::authoring::EventCtx,
+        event: &frust::authoring::InputEvent,
+    ) -> frust::authoring::EventResult {
+        use frust::authoring::{FileDropPhase, InputEvent};
+        if let InputEvent::FileDrop(drop) = event {
+            match drop.phase {
+                FileDropPhase::Drop => {
+                    if !drop.paths.is_empty() {
+                        (self.on_drop)(ctx, drop.paths.clone());
+                    }
+                    return frust::authoring::EventResult::Handled;
+                }
+                FileDropPhase::Hover => return frust::authoring::EventResult::Handled,
+                FileDropPhase::Cancel | FileDropPhase::Ended => {}
+            }
+        }
+        frust::authoring::route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut frust::authoring::SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+
+    fn hit_test_self(&self) -> bool {
+        true
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&frust::authoring::ChildPod)) {
+        visitor(&self.child);
+    }
+}
+
 struct RibbonRightClick<State: 'static> {
     child: AnyView<State>,
     on_context: frust::authoring::TypedArgCallback<State, (f64, f64)>,

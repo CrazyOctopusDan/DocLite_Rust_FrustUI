@@ -1664,6 +1664,17 @@ impl Component for DocLite {
     }
 
     fn build(&self, state: &mut State) -> impl frust::View<State> {
+        // The window now exists: replace the RGBA icon winit created with the
+        // multi-size icons embedded in the exe, and put them on the window
+        // class too, so the Windows 11 taskbar draws the DocLite pen instead
+        // of its generic fallback. Retry until the main window is enumerable.
+        static TASKBAR_ICON: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !TASKBAR_ICON.load(std::sync::atomic::Ordering::Relaxed)
+            && crate::win::install_taskbar_icon()
+        {
+            TASKBAR_ICON.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         crate::ui::root(state)
     }
 }

@@ -95,6 +95,12 @@ fn run_cli_export(args: &[String]) -> i32 {
 fn load_icon() -> Option<DesktopIconData> {
     let bytes = include_bytes!("../assets/doclite-256.png");
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    // winit's Windows backend turns this RGBA into a lone `CreateIcon` HICON
+    // at window creation. A 256px handle is rejected by the Windows 11
+    // taskbar (which falls back to the generic exe icon), so hand winit the
+    // 48px taskbar/alt-tab size instead; `win::install_taskbar_icon` then
+    // swaps in the multi-size exe resources and class icons after creation.
+    let img = image::imageops::resize(&img, 48, 48, image::imageops::FilterType::Lanczos3);
     let (w, h) = img.dimensions();
     DesktopIconData::from_rgba(img.into_raw(), w, h)
 }
@@ -121,9 +127,11 @@ fn main() {
     }
     frust_markdown_editor::register_system_fonts();
 
+    // Intentionally no explicit AppUserModelID: this unpackaged Win32 app
+    // keeps Windows' implicit path-derived app identity so the shell resolves
+    // its taskbar icon from the exe's embedded icon resources.
     let mut config = DesktopConfig::new()
         .with_app_name("DocLite")
-        .with_app_id("com.doclite.frust")
         .with_initial_size((1280.0, 720.0))
         .with_min_size((760.0, 480.0))
         .with_decorations(Decorations::None)
