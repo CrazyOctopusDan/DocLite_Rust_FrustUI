@@ -917,7 +917,9 @@ impl frust::authoring::Widget for RibbonGroupWidget {
         if let Some(cap) = self.caption.as_mut() {
             let cap_bc = frust::authoring::BoxConstraints::tight(Size::new(clip_w, RIBBON_CAPTION_HEIGHT));
             let _ = cap.layout_child(ctx, &cap_bc);
-            cap.set_origin(Point::new(0.0, content_h));
+            // Optical lift: the caption sits half a character higher than the
+            // raw content-box baseline so it reads closer to the controls.
+            cap.set_origin(Point::new(0.0, content_h - 5.0));
         }
         let handle_bc = frust::authoring::BoxConstraints::tight(Size::new(6.0, height));
         let _ = self.handle.layout_child(ctx, &handle_bc);
@@ -1030,11 +1032,27 @@ struct RibbonScrollWidget {
     offset: f64,
     max_offset: f64,
     viewport_w: f64,
+    height: f64,
+    /// Pointer-down grab offset inside the thumb while dragging it.
+    drag_grab: Option<f64>,
 }
 
 impl RibbonScrollWidget {
     fn sync_child(&mut self) {
         self.child.set_origin(frust::kurbo::Point::new(-self.offset, 0.0));
+    }
+
+    /// `(thumb_width, thumb_left)` in local ribbon coordinates.
+    fn thumb_metrics(&self) -> (f64, f64) {
+        let track_w = self.viewport_w.max(1.0);
+        let thumb_w = (track_w * track_w / (track_w + self.max_offset))
+            .clamp(24.0_f64.min(track_w), track_w);
+        let t = if self.max_offset > 0.0 {
+            (self.offset / self.max_offset).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (thumb_w, t * (track_w - thumb_w).max(0.0))
     }
 }
 
@@ -1050,6 +1068,8 @@ impl<State: 'static> frust::View<State> for RibbonScroll<State> {
             offset: 0.0,
             max_offset: 0.0,
             viewport_w: 0.0,
+            height: 0.0,
+            drag_grab: None,
         }
     }
 
@@ -1096,11 +1116,16 @@ impl frust::authoring::Widget for RibbonScrollWidget {
             child_size.width
         };
         let height = child_size.height;
+        let final_size = bc.constrain(frust::kurbo::Size::new(viewport_w, height));
         self.viewport_w = viewport_w;
+        // The strip's parent (the fixed-height ribbon Stack slot) may clamp
+        // the height below the child row's stretched height; the track is
+        // painted at the clamped bottom, so hit testing must use that height.
+        self.height = final_size.height;
         self.max_offset = (child_size.width - viewport_w).max(0.0);
         self.offset = self.offset.clamp(0.0, self.max_offset);
         self.sync_child();
-        bc.constrain(frust::kurbo::Size::new(viewport_w, height))
+        final_size
     }
 
     fn paint(
@@ -1167,6 +1192,72 @@ impl frust::authoring::Widget for RibbonScrollWidget {
                 return frust::authoring::EventResult::Handled;
             }
             return frust::authoring::EventResult::Ignored;
+        }
+        if let frust::authoring::InputEvent::Pointer(pe) = event {
+            use frust::authoring::{PointerButton, PointerPhase};
+            // An active thumb drag owns the pointer until release/cancel.
+            if let Some(grab) = self.drag_grab {
+                match pe.phase {
+                    PointerPhase::Move => {
+                        let (thumb_w, _) = self.thumb_metrics();
+                        let span = (self.viewport_w - thumb_w).max(1.0);
+                        let left = (pe.position.x - grab).clamp(0.0, span);
+                        let next = (left / span * self.max_offset).clamp(0.0, self.max_offset);
+                        if (next - self.offset).abs() > 0.001 {
+                            self.offset = next;
+                            self.sync_child();
+                            ctx.request_redraw();
+                        }
+                        ctx.set_cursor(CursorIcon::Grabbing);
+                        return frust::authoring::EventResult::Handled;
+                    }
+                    PointerPhase::Up | PointerPhase::Cancel => {
+                        self.drag_grab = None;
+                        return frust::authoring::EventResult::Handled;
+                    }
+                    _ => return frust::authoring::EventResult::Handled,
+                }
+            }
+            // Generous 8 px hit band around the 3 px visual track at the very
+            // bottom of the ribbon.
+            let in_track_band = self.max_offset > 0.5
+                && self.height > 0.0
+                && pe.position.y >= self.height - 8.0
+                && pe.position.y <= self.height + 2.0
+                && pe.position.x >= 0.0
+                && pe.position.x <= self.viewport_w;
+            if in_track_band {
+                match pe.phase {
+                    PointerPhase::Down if pe.button == PointerButton::Primary => {
+                        let (thumb_w, thumb_x) = self.thumb_metrics();
+                        let on_thumb =
+                            pe.position.x >= thumb_x && pe.position.x <= thumb_x + thumb_w;
+                        let grab = if on_thumb {
+                            pe.position.x - thumb_x
+                        } else {
+                            // Track click: centre the thumb on the click and
+                            // continue as a drag.
+                            let span = (self.viewport_w - thumb_w).max(1.0);
+                            let left = (pe.position.x - thumb_w * 0.5).clamp(0.0, span);
+                            let next = (left / span * self.max_offset).clamp(0.0, self.max_offset);
+                            self.offset = next;
+                            self.sync_child();
+                            ctx.request_redraw();
+                            thumb_w * 0.5
+                        };
+                        self.drag_grab = Some(grab);
+                        ctx.capture_pointer();
+                        ctx.set_cursor(CursorIcon::Grabbing);
+                        return frust::authoring::EventResult::Handled;
+                    }
+                    PointerPhase::Move => {
+                        ctx.set_cursor(CursorIcon::Grab);
+                        return frust::authoring::EventResult::Handled;
+                    }
+                    PointerPhase::Down => return frust::authoring::EventResult::Ignored,
+                    _ => {}
+                }
+            }
         }
         frust::authoring::route_event_single(&mut self.child, ctx, event)
     }
@@ -1672,7 +1763,9 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
             Padding(inset(10.0, 3.0, 8.0, 0.0), tab_row),
         ))
         .fill(bg)
-        .radius(6.0)
+        // Rounded top corners, square bottom corners flush with the title bar
+        // separator (0.47 dom-tab shape).
+        .radius(frust::authoring::CornerRadii::new(6.0, 6.0, 0.0, 0.0))
         .border(if active { p.border } else { clear() }, 1.0);
         tabs.push(any(SizedBox(None, Some(31.0)).child(inner)));
     }
@@ -4987,7 +5080,18 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     let p = *pal;
     let panel_w = 560.0_f64;
     let red = Color::from_rgba8(220, 38, 38, 255);
-    let border_color = if dialog.valid { p.border } else { red };
+    // Eye-care paper and the surrounding workspace share almost the same
+    // green, so the default light border disappears; use a deeper green-grey
+    // frame for the dialog, input and preview.
+    let eye_mode = state.appearance.resolved() == Appearance::Eye;
+    let frame_border = if eye_mode {
+        Color::from_rgb8(0x6f, 0x93, 0x77)
+    } else {
+        p.border
+    };
+    let frame_w = if eye_mode { 1.5 } else { 1.0 };
+    let border_color = if dialog.valid { frame_border } else { red };
+    let preview_border_w = if dialog.valid { frame_w } else { 1.5 };
 
     let header_left = row()
         .cross_axis(CrossAxisAlignment::Center)
@@ -5025,7 +5129,7 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     let input_box = container(Padding(inset(10.0, 10.0, 10.0, 10.0), input))
         .fill(p.panel)
         .radius(8.0)
-        .border(p.border, 1.0);
+        .border(frame_border, frame_w);
 
     let preview = FormulaPreview {
         tex: dialog.tex.clone(),
@@ -5038,7 +5142,7 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     ))
     .fill(p.paper)
     .radius(8.0)
-    .border(border_color, if dialog.valid { 1.0 } else { 1.5 });
+    .border(border_color, preview_border_w);
 
     let hint = text(t(lang, "输入会实时更新正文语法错误时节点处会显示红框提示"))
         .size(11.0)
@@ -5058,7 +5162,7 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     let panel = container(Padding(inset(20.0, 16.0, 20.0, 16.0), col))
         .fill(p.paper)
         .radius(12.0)
-        .border(p.border, 1.0);
+        .border(frame_border, frame_w);
     any(SizedBox(Some(panel_w), None).child(panel))
 }
 
@@ -5071,7 +5175,15 @@ fn mermaid_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     let p = *pal;
     let panel_w = 560.0_f64;
     let red = Color::from_rgba8(220, 38, 38, 255);
-    let border_color = if dialog.valid { p.border } else { red };
+    let eye_mode = state.appearance.resolved() == Appearance::Eye;
+    let frame_border = if eye_mode {
+        Color::from_rgb8(0x6f, 0x93, 0x77)
+    } else {
+        p.border
+    };
+    let frame_w = if eye_mode { 1.5 } else { 1.0 };
+    let border_color = if dialog.valid { frame_border } else { red };
+    let preview_border_w = if dialog.valid { frame_w } else { 1.5 };
 
     let header_left = row()
         .cross_axis(CrossAxisAlignment::Center)
@@ -5109,7 +5221,7 @@ fn mermaid_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     let input_box = container(Padding(inset(10.0, 10.0, 10.0, 10.0), input))
         .fill(p.panel)
         .radius(8.0)
-        .border(p.border, 1.0);
+        .border(frame_border, frame_w);
 
     let preview = MermaidPreview {
         code: dialog.code.clone(),
@@ -5124,7 +5236,7 @@ fn mermaid_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     ))
     .fill(p.paper)
     .radius(8.0)
-    .border(border_color, if dialog.valid { 1.0 } else { 1.5 });
+    .border(border_color, preview_border_w);
 
     let hint = text(t(lang, "输入会实时更新正文语法错误时节点处会显示红框提示"))
         .size(11.0)
@@ -5142,7 +5254,7 @@ fn mermaid_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     let panel = container(Padding(inset(20.0, 16.0, 20.0, 16.0), col))
         .fill(p.paper)
         .radius(12.0)
-        .border(p.border, 1.0);
+        .border(frame_border, frame_w);
     any(SizedBox(Some(panel_w), None).child(panel))
 }
 

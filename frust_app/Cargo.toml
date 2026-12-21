@@ -11,6 +11,9 @@ mermaid-rust = { version = "=1.0.2", default-features = false, features = ["flow
 rfd = { version = "0.17", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
+[build-dependencies]
+winres = "=0.1.12"
+
 # frust-markdown-editor 0.5.0 does not build against frust-core 0.6.8 as
 # published (`ImeState` gained a `keyboard_type` field); a one-line patch in
 # `vendor/frust-markdown-editor-0.5.0` fixes it.
