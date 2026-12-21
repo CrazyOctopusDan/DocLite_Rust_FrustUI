@@ -143,10 +143,10 @@ fn draw_margin_marks(frame: &mut Frame, layout: &Layout, palette: &Palette) {
                 .min(page.height)
                 .max(layout.margin_top);
         let corners = [
-            (left, top, 1.0, 1.0),
-            (right, top, -1.0, 1.0),
-            (left, bottom, 1.0, -1.0),
-            (right, bottom, -1.0, -1.0),
+            (left, top, -1.0, -1.0),
+            (right, top, 1.0, -1.0),
+            (left, bottom, -1.0, 1.0),
+            (right, bottom, 1.0, 1.0),
         ];
         for (x, y, dx, dy) in corners {
             let hx = if dx > 0.0 { x } else { x - arm };
