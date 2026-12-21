@@ -4,4 +4,12 @@ rustflags = [
   "--remap-path-prefix=C:\\doclite_build_target=target",
   "--remap-path-prefix=C:\\Users\\Dell\\.cargo=cargo",
   "--remap-path-prefix=C:\\Users\\Dell\\.rustup=rustc",
+  "-C", "link-arg=/OPT:REF",
+  "-C", "link-arg=/OPT:ICF=5",
 ]
+
+# Size-optimized std with immediate-abort panics.  Requires RUSTC_BOOTSTRAP=1
+# on the stable toolchain together with the rust-src component.
+[unstable]
+build-std = ["std", "panic_abort"]
+build-std-features = ["optimize_for_size"]

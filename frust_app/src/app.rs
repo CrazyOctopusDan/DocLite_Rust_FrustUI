@@ -1633,7 +1633,7 @@ impl Component for DocLite {
             diff_left: frust::ScrollController::new(),
             diff_right: frust::ScrollController::new(),
             next_doc_id: 1,
-            app_icon: frust::ImageSource::decode(include_bytes!("../assets/doclite-256.png")).ok(),
+            app_icon: frust::ImageSource::decode(include_bytes!("../assets/doclite-48.png")).ok(),
             formula_edit: None,
             formula_focus: frust::FocusHandle::new(),
             mermaid_edit: None,

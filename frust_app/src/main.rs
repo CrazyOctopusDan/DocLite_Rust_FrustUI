@@ -93,14 +93,11 @@ fn run_cli_export(args: &[String]) -> i32 {
 }
 
 fn load_icon() -> Option<DesktopIconData> {
-    let bytes = include_bytes!("../assets/doclite-256.png");
+    // Small 48px asset: it is all the window needs for the taskbar/alt-tab
+    // fallback and the title-bar/about logo, and the multi-size icon for the
+    // taskbar is installed from the exe resources by `win::install_taskbar_icon`.
+    let bytes = include_bytes!("../assets/doclite-48.png");
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
-    // winit's Windows backend turns this RGBA into a lone `CreateIcon` HICON
-    // at window creation. A 256px handle is rejected by the Windows 11
-    // taskbar (which falls back to the generic exe icon), so hand winit the
-    // 48px taskbar/alt-tab size instead; `win::install_taskbar_icon` then
-    // swaps in the multi-size exe resources and class icons after creation.
-    let img = image::imageops::resize(&img, 48, 48, image::imageops::FilterType::Lanczos3);
     let (w, h) = img.dimensions();
     DesktopIconData::from_rgba(img.into_raw(), w, h)
 }
