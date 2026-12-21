@@ -290,6 +290,15 @@ pub struct Layout {
     pub content_height: f32,
     /// Full-width mode: no sheet, no page breaks.
     pub fill: bool,
+    /// Continuous paper: fixed sheets touching each other with no gap.
+    pub continuous: bool,
+    /// Zoom factor the layout was computed at.
+    pub zoom: f32,
+    /// Content margins inside a page (zoomed, after shrinking to fit).
+    pub margin_left: f32,
+    pub margin_right: f32,
+    pub margin_top: f32,
+    pub margin_bottom: f32,
 }
 
 impl Layout {
@@ -511,7 +520,8 @@ pub fn compute(
     let p = &style.palette;
     let z = zoom.max(0.05);
     let fill = paper.is_fill() || paper.size_px().is_none();
-    let gap = if fill { 0.0 } else { t.page_gap };
+    let continuous = paper.is_continuous() && !fill;
+    let gap = if fill || continuous { 0.0 } else { t.page_gap };
 
     let (page_w, page_h) = match paper.size_px() {
         Some((w, h)) if !fill => (w * z, h * z),
@@ -558,6 +568,12 @@ pub fn compute(
         text_x,
         layout: Layout {
             fill,
+            continuous,
+            zoom: z,
+            margin_left,
+            margin_right,
+            margin_top,
+            margin_bottom,
             ..Layout::default()
         },
         flow: Flow {

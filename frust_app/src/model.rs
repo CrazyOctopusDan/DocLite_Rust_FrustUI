@@ -119,11 +119,9 @@ impl PageSetup {
     }
 
     /// The `frust-markdown-editor` paper for this setup. `paginated = false`
-    /// gives the continuous full-width paper.
+    /// keeps the same sheet size, margins and page breaks, but stacks the
+    /// sheets seamlessly into one continuous sheet.
     pub fn paper(&self, paginated: bool) -> Paper {
-        if !paginated {
-            return Paper::fill();
-        }
         let size = match self.size {
             SizeKey::A4 => PageSize::A4,
             SizeKey::A5 => PageSize::A5,
@@ -142,6 +140,7 @@ impl PageSetup {
                 Measure::mm(self.margin_bottom),
                 Measure::mm(self.margin_left),
             ),
+            continuous: !paginated,
         }
     }
 }

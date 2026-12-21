@@ -375,6 +375,9 @@ pub struct Paper {
     pub size: PageSize,
     pub orientation: Orientation,
     pub margins: Margins,
+    /// Continuous paper: same sheet size, margins and page breaks as the
+    /// paginated layout, but the sheets touch with no gap between them.
+    pub continuous: bool,
 }
 
 impl Default for Paper {
@@ -390,6 +393,7 @@ impl Paper {
             size,
             orientation: Orientation::Portrait,
             margins: Margins::default(),
+            continuous: false,
         }
     }
 
@@ -429,8 +433,20 @@ impl Paper {
         self
     }
 
+    /// Builder: keeps the page size, margins and page breaks, but stacks the
+    /// sheets directly on top of each other without a gap.
+    pub fn with_continuous(mut self, continuous: bool) -> Self {
+        self.continuous = continuous;
+        self
+    }
+
     pub fn is_fill(&self) -> bool {
         self.size == PageSize::Fill
+    }
+
+    /// Continuous sheet mode (ignored for [`PageSize::Fill`]).
+    pub fn is_continuous(&self) -> bool {
+        self.continuous && !self.is_fill()
     }
 
     /// Page size in logical pixels at 100 % zoom, orientation applied.

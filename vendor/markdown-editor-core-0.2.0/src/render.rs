@@ -82,22 +82,78 @@ pub fn draw_pages(frame: &mut Frame, layout: &Layout, palette: &Palette) {
     if layout.fill {
         return;
     }
-    for page in &layout.pages {
+    if layout.continuous && !layout.pages.is_empty() {
+        // One unbroken sheet: no gap, no seam between the virtual pages.
+        let first = layout.pages[0];
+        let last = layout.pages[layout.pages.len() - 1];
+        let x = first.x;
+        let y = first.y;
+        let w = first.width;
+        let h = (last.y + last.height) - y;
         frame.fill_rectangle(
-            Point::new(page.x + 2.0, page.y + 3.0),
-            Size::new(page.width, page.height),
+            Point::new(x + 2.0, y + 3.0),
+            Size::new(w, h),
             palette.page_shadow,
         );
         frame.fill_rectangle(
-            Point::new(page.x - 1.0, page.y - 1.0),
-            Size::new(page.width + 2.0, page.height + 2.0),
+            Point::new(x - 1.0, y - 1.0),
+            Size::new(w + 2.0, h + 2.0),
             palette.page_border,
         );
-        frame.fill_rectangle(
-            Point::new(page.x, page.y),
-            Size::new(page.width, page.height),
-            palette.page,
-        );
+        frame.fill_rectangle(Point::new(x, y), Size::new(w, h), palette.page);
+    } else {
+        for page in &layout.pages {
+            frame.fill_rectangle(
+                Point::new(page.x + 2.0, page.y + 3.0),
+                Size::new(page.width, page.height),
+                palette.page_shadow,
+            );
+            frame.fill_rectangle(
+                Point::new(page.x - 1.0, page.y - 1.0),
+                Size::new(page.width + 2.0, page.height + 2.0),
+                palette.page_border,
+            );
+            frame.fill_rectangle(
+                Point::new(page.x, page.y),
+                Size::new(page.width, page.height),
+                palette.page,
+            );
+        }
+    }
+    draw_margin_marks(frame, layout, palette);
+}
+
+/// L-shaped margin guides at the four content corners of every page
+/// (0.47 `PageMarginMarks`: accent mixed 58 % with muted, opacity .78).
+fn draw_margin_marks(frame: &mut Frame, layout: &Layout, palette: &Palette) {
+    let mix = 0.58;
+    let color = Color::from_rgba(
+        palette.accent.r * (1.0 - mix) + palette.muted.r * mix,
+        palette.accent.g * (1.0 - mix) + palette.muted.g * mix,
+        palette.accent.b * (1.0 - mix) + palette.muted.b * mix,
+        0.78,
+    );
+    let arm = 9.0 * layout.zoom.max(0.05);
+    for page in &layout.pages {
+        let left = page.x + layout.margin_left;
+        let right = page.x + page.width - layout.margin_right;
+        let top = page.y + layout.margin_top;
+        let bottom = page.y
+            + (page.height - layout.margin_bottom)
+                .min(page.height)
+                .max(layout.margin_top);
+        let corners = [
+            (left, top, 1.0, 1.0),
+            (right, top, -1.0, 1.0),
+            (left, bottom, 1.0, -1.0),
+            (right, bottom, -1.0, -1.0),
+        ];
+        for (x, y, dx, dy) in corners {
+            let hx = if dx > 0.0 { x } else { x - arm };
+            frame.fill_rectangle(Point::new(hx, y - 0.5), Size::new(arm, 1.0), color);
+            let vy = if dy > 0.0 { y } else { y - arm };
+            frame.fill_rectangle(Point::new(x - 0.5, vy), Size::new(1.0, arm), color);
+        }
     }
 }
 
@@ -152,6 +208,275 @@ fn text_run(
     }
 }
 
+/// Per-character styling of a Markdown source line.
+#[derive(Clone, Copy)]
+struct SourceCell {
+    color: Color,
+    /// Inline `code` span: draw a background behind it.
+    bg: bool,
+    bold: bool,
+}
+
+/// Source-mode syntax colour for the 0.47 scheme.
+fn source_syntax(kind: &str, dark: bool) -> Color {
+    if dark {
+        Color::from_rgb8(0x7f, 0xb3, 0xff)
+    } else if kind == "link" {
+        Color::from_rgb8(0x0f, 0x76, 0x6e)
+    } else {
+        Color::from_rgb8(0x2b, 0x57, 0x9a)
+    }
+}
+
+fn paint_source(
+    cells: &mut [SourceCell],
+    start: usize,
+    end: usize,
+    color: Color,
+    bg: bool,
+    bold: bool,
+) {
+    let end = end.min(cells.len());
+    for cell in cells.iter_mut().take(end).skip(start) {
+        cell.color = color;
+        cell.bg |= bg;
+        cell.bold |= bold;
+    }
+}
+
+/// Colours inline Markdown markers inside `chars` / `cells`.
+fn source_inline(chars: &[char], cells: &mut [SourceCell], palette: &Palette, dark: bool) {
+    let n = chars.len();
+    let mut i = 0usize;
+    while i < n {
+        let c = chars[i];
+        if c == '`' {
+            if let Some(rel) = chars[i + 1..].iter().position(|&ch| ch == '`') {
+                let end = i + 1 + rel;
+                paint_source(
+                    cells,
+                    i,
+                    end + 1,
+                    source_syntax("code", dark),
+                    true,
+                    false,
+                );
+                i = end + 1;
+                continue;
+            }
+        }
+        if c == '$' {
+            if let Some(rel) = chars[i + 1..].iter().position(|&ch| ch == '$') {
+                let end = i + 1 + rel;
+                let math = if dark {
+                    Color::from_rgb8(0xd2, 0xa8, 0xff)
+                } else {
+                    Color::from_rgb8(0x8a, 0x3d, 0x9e)
+                };
+                paint_source(cells, i, end + 1, math, false, false);
+                i = end + 1;
+                continue;
+            }
+        }
+        if (c == '*' && chars.get(i + 1) == Some(&'*'))
+            || (c == '~' && chars.get(i + 1) == Some(&'~'))
+        {
+            paint_source(cells, i, i + 2, source_syntax("mark", dark), false, false);
+            i += 2;
+            continue;
+        }
+        if c == '*' || c == '_' {
+            paint_source(cells, i, i + 1, source_syntax("mark", dark), false, false);
+            i += 1;
+            continue;
+        }
+        if c == '[' {
+            if let Some(close_rel) = chars[i + 1..].iter().position(|&ch| ch == ']') {
+                let close = i + 1 + close_rel;
+                if chars.get(close + 1) == Some(&'(') {
+                    if let Some(rp_rel) = chars[close + 2..].iter().position(|&ch| ch == ')') {
+                        let rp = close + 2 + rp_rel;
+                        let link = source_syntax("link", dark);
+                        paint_source(cells, i, close + 1, link, false, false);
+                        paint_source(cells, close + 2, rp, link, false, false);
+                        i = rp + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    let _ = palette;
+}
+
+/// Colours one Markdown source line (0.47 `source_layout_job` scheme).
+fn source_cells(
+    chars: &[char],
+    palette: &Palette,
+    dark: bool,
+    in_fence: &mut bool,
+) -> Vec<SourceCell> {
+    let blank = SourceCell {
+        color: palette.ink,
+        bg: false,
+        bold: false,
+    };
+    let mut cells = vec![blank; chars.len()];
+    let lead = chars.iter().take_while(|c| c.is_whitespace()).count();
+    if lead == chars.len() {
+        return cells;
+    }
+    let trimmed: String = chars[lead..].iter().collect();
+
+    if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        *in_fence = !*in_fence;
+        paint_source(
+            &mut cells,
+            0,
+            chars.len(),
+            source_syntax("fence", dark),
+            false,
+            false,
+        );
+        return cells;
+    }
+    if *in_fence {
+        paint_source(
+            &mut cells,
+            0,
+            chars.len(),
+            if dark {
+                Color::from_rgb8(0xa8, 0xb6, 0xc4)
+            } else {
+                Color::from_rgb8(0x7a, 0x8a, 0x9a)
+            },
+            false,
+            false,
+        );
+        return cells;
+    }
+    if trimmed.starts_with('#') {
+        paint_source(
+            &mut cells,
+            0,
+            chars.len(),
+            source_syntax("heading", dark),
+            false,
+            true,
+        );
+        return cells;
+    }
+    if trimmed.starts_with('>') {
+        paint_source(
+            &mut cells,
+            0,
+            lead + 1,
+            source_syntax("mark", dark),
+            false,
+            false,
+        );
+        paint_source(&mut cells, lead + 1, chars.len(), palette.muted, false, false);
+        return cells;
+    }
+    if trimmed.starts_with("<!--") {
+        paint_source(
+            &mut cells,
+            0,
+            chars.len(),
+            if dark {
+                Color::from_rgb8(0x9f, 0xb0, 0xc2)
+            } else {
+                Color::from_rgb8(0x84, 0x96, 0xa8)
+            },
+            false,
+            false,
+        );
+        return cells;
+    }
+    if trimmed.starts_with('|') {
+        paint_source(
+            &mut cells,
+            0,
+            chars.len(),
+            if dark {
+                Color::from_rgb8(0x9c, 0xdc, 0xfe)
+            } else {
+                Color::from_rgb8(0x3f, 0x68, 0x9b)
+            },
+            false,
+            false,
+        );
+        return cells;
+    }
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+        paint_source(
+            &mut cells,
+            lead,
+            lead + 1,
+            source_syntax("mark", dark),
+            false,
+            false,
+        );
+        source_inline(&chars[lead + 1..], &mut cells[lead + 1..], palette, dark);
+        return cells;
+    }
+    let digits = chars[lead..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    if digits > 0 && digits <= 9 {
+        let punct = lead + digits;
+        if matches!(chars.get(punct), Some(c) if *c == '.' || *c == ')')
+            && matches!(chars.get(punct + 1), Some(c) if *c == ' ' || *c == '\t')
+        {
+            paint_source(
+                &mut cells,
+                lead,
+                punct + 1,
+                source_syntax("mark", dark),
+                false,
+                false,
+            );
+            source_inline(&chars[punct + 1..], &mut cells[punct + 1..], palette, dark);
+            return cells;
+        }
+    }
+    if trimmed.starts_with("$$") {
+        paint_source(
+            &mut cells,
+            0,
+            chars.len(),
+            if dark {
+                Color::from_rgb8(0xd2, 0xa8, 0xff)
+            } else {
+                Color::from_rgb8(0x8a, 0x3d, 0x9e)
+            },
+            false,
+            false,
+        );
+        return cells;
+    }
+    source_inline(chars, &mut cells, palette, dark);
+    cells
+}
+
+/// Colours for every Markdown source block of the document (`None` for
+/// other block kinds). Fence state runs across the document's lines.
+fn source_document(doc: &Document, palette: &Palette) -> Vec<Option<Vec<SourceCell>>> {
+    let dark = crate::style::luminance(palette.page) < 0.5;
+    let mut in_fence = false;
+    doc.blocks
+        .iter()
+        .map(|block| {
+            if block.leaf != Leaf::Line {
+                return None;
+            }
+            Some(source_cells(&block.chars, palette, dark, &mut in_fence))
+        })
+        .collect()
+}
+
 /// Text, decorations and images of the whole document.
 pub fn draw_document(
     frame: &mut Frame,
@@ -166,6 +491,9 @@ pub fn draw_document(
             frame.fill_rectangle(Point::new(*x, *y), Size::new(*w, *h), *color);
         }
     }
+
+    // Markdown source mode: per-line marker / level colours.
+    let source = source_document(doc, palette);
 
     for line in &layout.lines {
         let block = &doc.blocks[line.block];
@@ -194,12 +522,20 @@ pub fn draw_document(
             }
         }
 
+        let source_cells = source.get(line.block).and_then(|cells| cells.as_deref());
+        let cell_at = |i: usize| source_cells.and_then(|cells| cells.get(i));
         let colors = if block.leaf == Leaf::Code {
             code_colors(line.block)
         } else {
             None
         };
-        let highlight = |i: usize| colors.as_ref().and_then(|colors| colors.get(i).copied());
+        let highlight = |i: usize| {
+            if let Some(cells) = source_cells {
+                cells.get(i).map(|cell| cell.color)
+            } else {
+                colors.as_ref().and_then(|colors| colors.get(i).copied())
+            }
+        };
         let mut j = line.start;
 
         while j < line.end {
@@ -266,11 +602,15 @@ pub fn draw_document(
             }
 
             let run_color = highlight(j);
+            let run_bg = cell_at(j).is_some_and(|cell| cell.bg);
+            let run_bold = cell_at(j).is_some_and(|cell| cell.bold);
             let mut k = j + 1;
             while k < line.end
                 && !matches!(block.chars[k], '\n' | OBJ)
                 && block.styles[k] == *style
                 && highlight(k) == run_color
+                && cell_at(k).is_some_and(|cell| cell.bg) == run_bg
+                && cell_at(k).is_some_and(|cell| cell.bold) == run_bold
                 && !line.images.iter().any(|(s, _)| *s == k)
             {
                 k += 1;
@@ -286,7 +626,10 @@ pub fn draw_document(
                 run_color.unwrap_or(line.color)
             };
 
-            let face = face_for(block.leaf, style);
+            let mut face = face_for(block.leaf, style);
+            if run_bold {
+                face = Face::select(true, style.italic, block.leaf.is_plain() || style.code || style.html);
+            }
             let script = if style.superscript {
                 -1
             } else if style.subscript {
@@ -295,6 +638,14 @@ pub fn draw_document(
                 0
             };
             let fonts = frame.fonts().clone();
+            if run_bg {
+                let pad = line.height * 0.08;
+                frame.fill_rectangle(
+                    Point::new(x0 - 1.0, line.y + pad),
+                    Size::new((x1 - x0).max(line.size) + 2.0, line.height - 2.0 * pad),
+                    palette.code_background,
+                );
+            }
             let run = text_run(&fonts, &block.chars, line, (j, k), face, color, script);
             if !run.glyphs.is_empty() {
                 let bounds = if script != 0 {
