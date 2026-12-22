@@ -58,6 +58,78 @@ const SANS_FALLBACK: &str = "Microsoft YaHei";
 const MONO_FAMILY: &str = "SimHei";
 const MATH_FAMILY: &str = "Cambria Math";
 
+fn export_highlight_spans(
+    language: &str,
+    code: &str,
+) -> Vec<frust_markdown_editor::HighlightSpan> {
+    let background = Color::from_rgb8(0xf6, 0xf8, 0xfa);
+    crate::renderers::highlight_spans(language, code, background, false)
+}
+
+fn rgb_hex(color: Color) -> String {
+    let [r, g, b, _] = color.into_rgba8();
+    format!("{r:02x}{g:02x}{b:02x}")
+}
+
+fn color_rgb8(color: Color) -> [u8; 3] {
+    let [r, g, b, _] = color.into_rgba8();
+    [r, g, b]
+}
+
+/// Splits a code block into syntax-coloured pieces. With no highlighter
+/// spans (plain/unknown languages) the whole block is returned uncoloured.
+fn code_segments(language: &str, text: &str) -> Vec<(String, Option<Color>)> {
+    let chars: Vec<char> = text.chars().collect();
+    let spans = export_highlight_spans(language, text);
+    if spans.is_empty() {
+        return vec![(text.to_string(), None)];
+    }
+    let mut out: Vec<(String, Option<Color>)> = Vec::new();
+    let mut push = |piece: String, color: Option<Color>| {
+        if piece.is_empty() {
+            return;
+        }
+        if let Some(last) = out.last_mut()
+            && last.1.map(color_rgb8) == color.map(color_rgb8)
+        {
+            last.0.push_str(&piece);
+        } else {
+            out.push((piece, color));
+        }
+    };
+    let mut pos = 0usize;
+    for span in spans {
+        let start = span.range.start.min(chars.len());
+        let end = span.range.end.min(chars.len());
+        if start > pos {
+            push(chars[pos..start].iter().collect(), None);
+        }
+        if end > start {
+            push(chars[start..end].iter().collect(), Some(span.color));
+        }
+        pos = pos.max(end);
+    }
+    if pos < chars.len() {
+        push(chars[pos..].iter().collect(), None);
+    }
+    out
+}
+
+fn html_code_block(language: &str, text: &str) -> String {
+    let mut out = String::new();
+    for (piece, color) in code_segments(language, text) {
+        let escaped = esc_html(&piece);
+        match color {
+            Some(color) => out.push_str(&format!(
+                "<span style=\"color:#{}\">{escaped}</span>",
+                rgb_hex(color)
+            )),
+            None => out.push_str(&escaped),
+        }
+    }
+    out
+}
+
 fn heading_block(level: u8) -> (usize, f32, f32, f32) {
     // Mirrors markdown_editor_core::layout::metrics: levels 4-6 clamp to 3.
     let idx = (level.clamp(1, 3) - 1) as usize;
@@ -724,6 +796,7 @@ mod gdi_raster {
     const BI_RGB: u32 = 0;
     const DIB_RGB_COLORS: u32 = 0;
     const WHITENESS: u32 = 0x00FF_0062;
+    const BLACKNESS: u32 = 0x0000_0042;
     const TRANSPARENT: i32 = 1;
     const TA_BASELINE: u32 = 24;
     const PS_SOLID: i32 = 0;
@@ -899,17 +972,18 @@ mod gdi_raster {
         }
     }
 
-    fn color_ref(c: [u8; 4], composite: bool) -> u32 {
-        let mut r = c[0];
-        let mut g = c[1];
-        let mut b = c[2];
-        if composite && c[3] < 255 {
-            let a = c[3] as u32;
-            let inv = 255 - a;
-            r = ((r as u32 * a + 255 * inv) / 255) as u8;
-            g = ((g as u32 * a + 255 * inv) / 255) as u8;
-            b = ((b as u32 * a + 255 * inv) / 255) as u8;
-        }
+    fn color_ref(c: [u8; 4], over_white: bool) -> u32 {
+        let a = c[3] as u32;
+        let blend = |v: u8| -> u8 {
+            if over_white {
+                ((v as u32 * a + 255 * (255 - a)) / 255) as u8
+            } else {
+                ((v as u32 * a) / 255) as u8
+            }
+        };
+        let r = blend(c[0]);
+        let g = blend(c[1]);
+        let b = blend(c[2]);
         (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
     }
 
@@ -983,6 +1057,136 @@ mod gdi_raster {
         }
     }
 
+    /// Draws one pass onto a 32-bit DIB filled with white (Opaque mask) or
+    /// black (colour pass), returning the RGB bytes in RGBA channel order.
+    fn render_pass(
+        mem: Hdc,
+        prims: &[Prim],
+        header: &BitmapInfoHeader,
+        w: i32,
+        h: i32,
+        scale: f32,
+        over_white: bool,
+    ) -> Option<Vec<u8>> {
+        unsafe {
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(mem, header, DIB_RGB_COLORS, &mut bits, 0, 0);
+        if bmp == 0 || bits.is_null() {
+            return None;
+        }
+        let old_bmp = SelectObject(mem, bmp);
+        PatBlt(
+            mem,
+            0,
+            0,
+            w,
+            h,
+            if over_white { WHITENESS } else { BLACKNESS },
+        );
+        SetBkMode(mem, TRANSPARENT);
+        SetTextAlign(mem, TA_BASELINE);
+
+        let mut font_cache: HashMap<(u8, i32, u8, u8), Handle> = HashMap::new();
+        for prim in prims {
+            match prim {
+                Prim::Rect { x, y, w: rw, h: rh, color } => {
+                    let brush = CreateSolidBrush(color_ref(*color, over_white));
+                    if brush != 0 {
+                        let x0 = (*x * scale).round() as i32;
+                        let y0 = (*y * scale).round() as i32;
+                        let x1 = ((*x + *rw) * scale).round() as i32;
+                        let y1 = ((*y + *rh) * scale).round() as i32;
+                        // PatBlt with a brush selected avoids the Rect struct ABI.
+                        let old_brush = SelectObject(mem, brush);
+                        PatBlt(mem, x0, y0, (x1 - x0).max(1), (y1 - y0).max(1), 0x00F0_0021);
+                        SelectObject(mem, old_brush);
+                        DeleteObject(brush);
+                    }
+                }
+                Prim::Fill { segs, color } => {
+                    let brush = CreateSolidBrush(color_ref(*color, over_white));
+                    if brush != 0 && build_path(mem, segs, scale) {
+                        let old_brush = SelectObject(mem, brush);
+                        FillPath(mem);
+                        SelectObject(mem, old_brush);
+                        DeleteObject(brush);
+                    }
+                }
+                Prim::Stroke { segs, width, color } => {
+                    let pen = CreatePen(
+                        PS_SOLID,
+                        ((*width * scale).round() as i32).max(1),
+                        color_ref(*color, over_white),
+                    );
+                    if pen != 0 && build_path(mem, segs, scale) {
+                        let old_pen = SelectObject(mem, pen);
+                        StrokePath(mem);
+                        SelectObject(mem, old_pen);
+                        DeleteObject(pen);
+                    }
+                }
+                Prim::Text { x, y, size, color, face, content } => {
+                    let (family, weight, italic) = face_font(*face);
+                    let pixel_h = ((*size * scale).round() as i32).max(1);
+                    let key = (*face as u8, pixel_h, weight as u8, italic as u8);
+                    let font = *font_cache.entry(key).or_insert_with(|| {
+                        let face_w: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
+                        CreateFontW(
+                            -pixel_h,
+                            0,
+                            0,
+                            0,
+                            weight,
+                            if italic { 1 } else { 0 },
+                            0,
+                            0,
+                            1, // DEFAULT_CHARSET
+                            0,
+                            0,
+                            4, // ANTIALIASED_QUALITY (grayscale coverage, no subpixels)
+                            0,
+                            face_w.as_ptr(),
+                        )
+                    });
+                    if font != 0 {
+                        let old = SelectObject(mem, font);
+                        SetTextColor(mem, color_ref(*color, over_white));
+                        let wide: Vec<u16> = content.encode_utf16().collect();
+                        ExtTextOutW(
+                            mem,
+                            (*x * scale).round() as i32,
+                            (*y * scale).round() as i32,
+                            0,
+                            std::ptr::null(),
+                            wide.as_ptr(),
+                            wide.len() as u32,
+                            std::ptr::null(),
+                        );
+                        SelectObject(mem, old);
+                    }
+                }
+            }
+        }
+        for (_, font) in font_cache.drain() {
+            DeleteObject(font);
+        }
+        SelectObject(mem, old_bmp);
+        let count = (w as usize) * (h as usize) * 4;
+        let bgra = std::slice::from_raw_parts(bits as *const u8, count);
+        let mut rgb = vec![0u8; (w as usize) * (h as usize) * 3];
+        for i in 0..(w as usize * h as usize) {
+            rgb[i * 3] = bgra[i * 4 + 2];
+            rgb[i * 3 + 1] = bgra[i * 4 + 1];
+            rgb[i * 3 + 2] = bgra[i * 4];
+        }
+        DeleteObject(bmp);
+        Some(rgb)
+        }
+    }
+
+    /// Rasterizes vector ops into a transparent-background PNG. Two passes
+    /// (over white and over black) recover per-pixel alpha so formulas and
+    /// Mermaid diagrams carry no opaque background box into DOCX/RTF/WPS.
     pub fn rasterize_png(ops: &[Op], width: f32, height: f32, supersample: f32) -> Option<Vec<u8>> {
         let scale = supersample.clamp(1.0, 4.0);
         let w = ((width * scale).ceil() as i32).clamp(1, 12000);
@@ -1013,115 +1217,39 @@ mod gdi_raster {
                 clr_used: 0,
                 clr_important: 0,
             };
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let bmp = CreateDIBSection(mem, &header, DIB_RGB_COLORS, &mut bits, 0, 0);
-            if bmp == 0 || bits.is_null() {
-                DeleteDC(mem);
-                ReleaseDC(0, screen);
-                return None;
-            }
-            let old_bmp = SelectObject(mem, bmp);
-            PatBlt(mem, 0, 0, w, h, WHITENESS);
-            SetBkMode(mem, TRANSPARENT);
-            SetTextAlign(mem, TA_BASELINE);
-
-            let mut font_cache: HashMap<(u8, i32, u8, u8), Handle> = HashMap::new();
-            for prim in &prims {
-                match prim {
-                    Prim::Rect { x, y, w: rw, h: rh, color } => {
-                        let brush = CreateSolidBrush(color_ref(*color, true));
-                        if brush != 0 {
-                            let x0 = (*x * scale).round() as i32;
-                            let y0 = (*y * scale).round() as i32;
-                            let x1 = ((*x + *rw) * scale).round() as i32;
-                            let y1 = ((*y + *rh) * scale).round() as i32;
-                            // PatBlt with a brush selected avoids the Rect struct ABI.
-                            let old_brush = SelectObject(mem, brush);
-                            PatBlt(mem, x0, y0, (x1 - x0).max(1), (y1 - y0).max(1), 0x00F0_0021);
-                            SelectObject(mem, old_brush);
-                            DeleteObject(brush);
-                        }
-                    }
-                    Prim::Fill { segs, color } => {
-                        let brush = CreateSolidBrush(color_ref(*color, true));
-                        if brush != 0 && build_path(mem, segs, scale) {
-                            let old_brush = SelectObject(mem, brush);
-                            FillPath(mem);
-                            SelectObject(mem, old_brush);
-                            DeleteObject(brush);
-                        }
-                    }
-                    Prim::Stroke { segs, width, color } => {
-                        let pen = CreatePen(
-                            PS_SOLID,
-                            ((*width * scale).round() as i32).max(1),
-                            color_ref(*color, true),
-                        );
-                        if pen != 0 && build_path(mem, segs, scale) {
-                            let old_pen = SelectObject(mem, pen);
-                            StrokePath(mem);
-                            SelectObject(mem, old_pen);
-                            DeleteObject(pen);
-                        }
-                    }
-                    Prim::Text { x, y, size, color, face, content } => {
-                        let (family, weight, italic) = face_font(*face);
-                        let pixel_h = ((*size * scale).round() as i32).max(1);
-                        let key = (*face as u8, pixel_h, weight as u8, italic as u8);
-                        let font = *font_cache.entry(key).or_insert_with(|| {
-                            let face_w: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
-                            CreateFontW(
-                                -pixel_h,
-                                0,
-                                0,
-                                0,
-                                weight,
-                                if italic { 1 } else { 0 },
-                                0,
-                                0,
-                                1, // DEFAULT_CHARSET
-                                0,
-                                0,
-                                5, // CLEARTYPE_QUALITY
-                                0,
-                                face_w.as_ptr(),
-                            )
-                        });
-                        if font != 0 {
-                            let old = SelectObject(mem, font);
-                            SetTextColor(mem, color_ref(*color, true));
-                            let wide: Vec<u16> = content.encode_utf16().collect();
-                            ExtTextOutW(
-                                mem,
-                                (*x * scale).round() as i32,
-                                (*y * scale).round() as i32,
-                                0,
-                                std::ptr::null(),
-                                wide.as_ptr(),
-                                wide.len() as u32,
-                                std::ptr::null(),
-                            );
-                            SelectObject(mem, old);
-                        }
-                    }
-                }
-            }
-            for (_, font) in font_cache.drain() {
-                DeleteObject(font);
-            }
-            SelectObject(mem, old_bmp);
-            let count = (w as usize) * (h as usize) * 4;
-            let bgra = std::slice::from_raw_parts(bits as *const u8, count);
-            let mut rgba = vec![0u8; count];
-            for i in 0..(w as usize * h as usize) {
-                rgba[i * 4] = bgra[i * 4 + 2];
-                rgba[i * 4 + 1] = bgra[i * 4 + 1];
-                rgba[i * 4 + 2] = bgra[i * 4];
-                rgba[i * 4 + 3] = 255;
-            }
-            DeleteObject(bmp);
+            let white = render_pass(mem, &prims, &header, w, h, scale, true);
+            let black = render_pass(mem, &prims, &header, w, h, scale, false);
             DeleteDC(mem);
             ReleaseDC(0, screen);
+            let (white, black) = match (white, black) {
+                (Some(white), Some(black)) => (white, black),
+                _ => return None,
+            };
+
+            let pixels = (w as usize) * (h as usize);
+            let mut rgba = vec![0u8; pixels * 4];
+            for i in 0..pixels {
+                let wr = white[i * 3] as i32;
+                let wg = white[i * 3 + 1] as i32;
+                let wb = white[i * 3 + 2] as i32;
+                let br = black[i * 3] as i32;
+                let bg = black[i * 3 + 1] as i32;
+                let bb = black[i * 3 + 2] as i32;
+                // W - B is the background contribution: 255 for fully
+                // transparent pixels, 0 for fully opaque ones.
+                let diff = (wr - br).max(wg - bg).max(wb - bb).clamp(0, 255);
+                let alpha = (255 - diff) as u32;
+                if alpha == 0 {
+                    continue;
+                }
+                let unpremultiply = |channel: i32| -> u8 {
+                    ((channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8
+                };
+                rgba[i * 4] = unpremultiply(br);
+                rgba[i * 4 + 1] = unpremultiply(bg);
+                rgba[i * 4 + 2] = unpremultiply(bb);
+                rgba[i * 4 + 3] = alpha as u8;
+            }
 
             let img = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
             let mut cursor = std::io::Cursor::new(Vec::new());
@@ -1282,10 +1410,10 @@ fn html_blocks(doc: &Document, base_dir: Option<&Path>, content_w: f32) -> Strin
                     out.push_str(&format!("<div class=\"figure\">{}</div>\n", fig.svg));
                 } else {
                     match other {
-                        BlockKind::Code { text, .. } => {
+                        BlockKind::Code { lang, text } => {
                             out.push_str(&format!(
                                 "<pre class=\"code\"><code>{}</code></pre>\n",
-                                esc_html(text)
+                                html_code_block(lang, text)
                             ));
                         }
                         BlockKind::RawHtml { html } => {
@@ -1503,6 +1631,42 @@ fn docx_escape_text(text: &str) -> String {
             }
             out.push_str(&esc_xml(chunk));
         }
+    }
+    out
+}
+
+fn docx_code_runs(language: &str, text: &str) -> String {
+    let mut out = String::new();
+    for (piece, color) in code_segments(language, text) {
+        let hex = color
+            .map(rgb_hex)
+            .unwrap_or_else(|| INK_HEX.to_string());
+        let mut body = String::new();
+        for (line_index, line) in piece.split('\n').enumerate() {
+            if line_index > 0 {
+                body.push_str("<w:br/>");
+            }
+            for (tab_index, chunk) in line.split('\t').enumerate() {
+                if tab_index > 0 {
+                    body.push_str("<w:tab/>");
+                }
+                if !chunk.is_empty() {
+                    body.push_str(&format!(
+                        "<w:t xml:space=\"preserve\">{}</w:t>",
+                        esc_xml(chunk)
+                    ));
+                }
+            }
+        }
+        if body.is_empty() {
+            body.push_str("<w:t xml:space=\"preserve\"></w:t>");
+        }
+        out.push_str(&format!(
+            "<w:r><w:rPr>{}<w:color w:val=\"{hex}\"/><w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/></w:rPr>{body}</w:r>",
+            docx_fonts(MONO_FAMILY),
+            half_pt(CODE_PX),
+            half_pt(CODE_PX)
+        ));
     }
     out
 }
@@ -1900,11 +2064,8 @@ impl<'a> DocxBuilder<'a> {
                     tw(CODE_PAD_PX)
                 );
                 format!(
-                    "<w:p><w:pPr>{p}</w:pPr><w:r><w:rPr>{}<w:color w:val=\"{INK_HEX}\"/><w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
-                    docx_fonts(MONO_FAMILY),
-                    half_pt(CODE_PX),
-                    half_pt(CODE_PX),
-                    docx_escape_text(text)
+                    "<w:p><w:pPr>{p}</w:pPr>{}</w:p>",
+                    docx_code_runs(lang, text)
                 )
             }
             BlockKind::RawHtml { html } => {
@@ -2143,6 +2304,8 @@ struct RtfBuilder<'a> {
     base_dir: Option<&'a Path>,
     content_w: f32,
     figure_png_cache: HashMap<String, Option<(Vec<u8>, f32, f32)>>,
+    syntax_colors: HashMap<[u8; 3], usize>,
+    syntax_palette: Vec<[u8; 3]>,
 }
 
 impl<'a> RtfBuilder<'a> {
@@ -2151,7 +2314,47 @@ impl<'a> RtfBuilder<'a> {
             base_dir,
             content_w,
             figure_png_cache: HashMap::new(),
+            syntax_colors: HashMap::new(),
+            syntax_palette: Vec::new(),
         }
+    }
+
+    /// Pre-registers every syntax colour used in code blocks so the RTF
+    /// header's colour table can carry them (indices start after the 7 fixed
+    /// theme colours).
+    fn prepare_syntax_colors(&mut self, doc: &Document) {
+        for block in &doc.blocks {
+            let BlockKind::Code { lang, text } = &block.kind else {
+                continue;
+            };
+            let first = lang.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            if matches!(first.as_str(), "math" | "latex" | "formula" | "mermaid") {
+                continue;
+            }
+            for span in export_highlight_spans(lang, text) {
+                let rgb = color_rgb8(span.color);
+                if !self.syntax_colors.contains_key(&rgb) {
+                    let index = 8 + self.syntax_palette.len();
+                    self.syntax_colors.insert(rgb, index);
+                    self.syntax_palette.push(rgb);
+                }
+            }
+        }
+    }
+
+    fn rtf_code_runs(&self, language: &str, text: &str) -> String {
+        let segments = code_segments(language, text);
+        if segments.len() == 1 && segments[0].1.is_none() {
+            return rtf_escape(text);
+        }
+        let mut out = String::new();
+        for (piece, color) in segments {
+            let index = color
+                .and_then(|color| self.syntax_colors.get(&color_rgb8(color)).copied())
+                .unwrap_or(1);
+            out.push_str(&format!("{{\\cf{index} {}}}", rtf_escape(&piece)));
+        }
+        out
     }
 
     fn figure_pict(&mut self, block: &BlockKind) -> Option<(Vec<u8>, u32, u32, f32, f32)> {
@@ -2372,7 +2575,7 @@ impl<'a> RtfBuilder<'a> {
                 if let Some(rtf) = self.figure_block(&block.kind) {
                     return rtf;
                 }
-                let _ = lang;
+                let body = self.rtf_code_runs(lang, text);
                 format!(
                     "\\pard\\ql\\f1\\fs{}\\cf1\\sb{}\\sa{}\\sl-{}\\slmult0\\li{}\\ri{}\\cbpat5 {}\\par\r\n",
                     half_pt(CODE_PX),
@@ -2381,7 +2584,7 @@ impl<'a> RtfBuilder<'a> {
                     tw(CODE_LINE_PX),
                     tw(CODE_PAD_PX),
                     tw(CODE_PAD_PX),
-                    rtf_escape(text)
+                    body
                 )
             }
             BlockKind::RawHtml { html } => format!(
@@ -2421,13 +2624,28 @@ pub fn rtf(doc: &Document, page: &PageSetup, base_dir: Option<&Path>) -> String 
     let m = page.metrics();
     let content_w = m.content_width_px.max(80.0);
     let mut builder = RtfBuilder::new(base_dir, content_w);
+    builder.prepare_syntax_colors(doc);
+    let mut body = String::new();
+    for block in &doc.blocks {
+        body.push_str(&builder.block_rtf(block));
+    }
     let mut out = String::new();
     let paper_w = tw(m.width_mm / 25.4 * 96.0);
     let paper_h = tw(m.height_mm / 25.4 * 96.0);
     out.push_str(&format!(
         "{{\\rtf1\\ansi\\ansicpg936\\deff0{{\\fonttbl{{\\f0\\fnil\\fcharset134 {SANS_FAMILY};}}{{\\f1\\fmodern\\fcharset134 {MONO_FAMILY};}}{{\\f2\\froman\\fcharset0 {MATH_FAMILY};}}}}\\viewkind4\\uc1\n"
     ));
-    out.push_str("{\\colortbl;\\red31\\green35\\blue40;\\red43\\green87\\blue154;\\red226\\green232\\blue240;\\red241\\green244\\blue249;\\red246\\green248\\blue250;\\red95\\green107\\blue122;\\red26\\green95\\blue180;}\n");
+    let mut colors = String::from(
+        "{\\colortbl;\\red31\\green35\\blue40;\\red43\\green87\\blue154;\\red226\\green232\\blue240;\\red241\\green244\\blue249;\\red246\\green248\\blue250;\\red95\\green107\\blue122;\\red26\\green95\\blue180;",
+    );
+    for rgb in &builder.syntax_palette {
+        colors.push_str(&format!(
+            "\\red{} \\green{} \\blue{};",
+            rgb[0], rgb[1], rgb[2]
+        ));
+    }
+    colors.push_str("}\n");
+    out.push_str(&colors);
     out.push_str(&format!(
         "\\paperw{paper_w}\\paperh{paper_h}{}\\margl{}\\margr{}\\margt{}\\margb{}\\widowctrl\n",
         if page.landscape { "\\landscape" } else { "" },
@@ -2436,9 +2654,7 @@ pub fn rtf(doc: &Document, page: &PageSetup, base_dir: Option<&Path>) -> String 
         tw(m.margin_top_px),
         tw(m.margin_bottom_px)
     ));
-    for block in &doc.blocks {
-        out.push_str(&builder.block_rtf(block));
-    }
+    out.push_str(&body);
     out.push('}');
     out
 }

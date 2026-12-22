@@ -50,7 +50,7 @@ pub enum CompareSide {
     Render,
 }
 
-pub const APP_VERSION: &str = "0.51.0-f";
+pub const APP_VERSION: &str = "0.52.0-f";
 
 pub const SAMPLE_DOC: &str = r#"
 # 欢迎使用小文 Doc Lite
@@ -1398,7 +1398,7 @@ impl State {
 
     pub fn open_print_preview(&mut self) {
         let mut p = frust_markdown_editor::EditorState::with_markdown(&self.doc().markdown());
-        p.set_block_renderers(crate::renderers::all());
+        crate::renderers::install(&mut p);
         p.set_style(crate::theme::editor_style(Appearance::Light));
         p.set_paper(self.page.paper(true));
         p.set_zoom(0.72);

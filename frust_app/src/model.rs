@@ -229,7 +229,7 @@ pub struct Doc {
 impl Doc {
     pub fn new(id: u64, untitled: String, markdown: &str) -> Self {
         let mut editor = EditorState::with_markdown(markdown);
-        editor.set_block_renderers(crate::renderers::all());
+        crate::renderers::install(&mut editor);
         editor.set_paper(Paper::fill());
         editor.set_zoom(1.0);
         editor.mark_saved();
@@ -330,7 +330,7 @@ impl Doc {
                 self.editor.set_read_only(false);
                 if !was_compare || self.mirror.is_none() {
                     let mut m = EditorState::with_markdown(&self.editor.markdown());
-                    m.set_block_renderers(crate::renderers::all());
+                    crate::renderers::install(&mut m);
                     m.set_mode(Mode::Wysiwyg);
                     m.set_read_only(true);
                     m.mark_saved();
@@ -351,7 +351,7 @@ impl Doc {
             return;
         }
         let mut s = EditorState::with_markdown(&self.editor.markdown());
-        s.set_block_renderers(crate::renderers::all());
+        crate::renderers::install(&mut s);
         s.set_mode(if self.mode == DocMode::Source {
             Mode::Source
         } else {

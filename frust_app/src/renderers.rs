@@ -1,17 +1,55 @@
 //! Fenced-block renderers installed into every editor: Mermaid diagrams and
 //! LaTeX formulas.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use frust_markdown_editor::BlockRenderer;
+use frust_markdown_editor::geometry::Color;
+use frust_markdown_editor::{
+    BlockRenderer, CodeHighlighter, EditorState, HighlightRequest, HighlightSpan,
+    SyntectHighlighter,
+};
 
 use crate::formula::FormulaRenderer;
 use crate::mermaid::MermaidRenderer;
+
+static HIGHLIGHTER: OnceLock<Arc<dyn CodeHighlighter>> = OnceLock::new();
+
+/// Shared syntect highlighter (grammar and theme loading happens once).
+pub fn highlighter() -> Arc<dyn CodeHighlighter> {
+    HIGHLIGHTER
+        .get_or_init(|| Arc::new(SyntectHighlighter::new()))
+        .clone()
+}
 
 pub fn all() -> Vec<Arc<dyn BlockRenderer>> {
     // Inline `$...$` formulas use the same LaTeX renderer as math blocks.
     frust_markdown_editor::extension::set_inline_math_renderer(Arc::new(FormulaRenderer::new()));
     vec![Arc::new(MermaidRenderer::new()), Arc::new(FormulaRenderer::new())]
+}
+
+/// Installs block renderers and syntax highlighting into an editor state.
+pub fn install(editor: &mut EditorState) {
+    editor.set_block_renderers(all());
+    editor.set_highlighter(Some(highlighter()));
+}
+
+/// Syntax-highlight spans shared by the live editor and rich exports.
+pub fn highlight_spans(
+    language: &str,
+    code: &str,
+    background: Color,
+    dark: bool,
+) -> Vec<HighlightSpan> {
+    let language = language.split_whitespace().next().unwrap_or("");
+    if language.is_empty() || code.is_empty() {
+        return Vec::new();
+    }
+    highlighter().highlight(&HighlightRequest {
+        language,
+        code,
+        background,
+        dark,
+    })
 }
 
 /// Size of the "syntax error" card shown for invalid Mermaid / formula
