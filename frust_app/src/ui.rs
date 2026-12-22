@@ -3548,6 +3548,7 @@ fn workspace(state: &mut State, pal: &Palette) -> AnyView<State> {
                         "cz-left",
                         &state.hover,
                         pal,
+                        1.0,
                         |s| s.zoom_by_side(-10.0, CompareSide::Source),
                         |s| s.zoom_by_side(10.0, CompareSide::Source),
                     ),
@@ -3597,6 +3598,7 @@ fn workspace(state: &mut State, pal: &Palette) -> AnyView<State> {
                 "cz-right",
                 &state.hover,
                 pal,
+                1.0,
                 |s| s.zoom_by_side(-10.0, CompareSide::Render),
                 |s| s.zoom_by_side(10.0, CompareSide::Render),
             ));
@@ -3675,6 +3677,7 @@ fn workspace(state: &mut State, pal: &Palette) -> AnyView<State> {
                                     "sz-src",
                                     &state.hover,
                                     pal,
+                                    0.0,
                                     |s| s.zoom_by(-10.0),
                                     |s| s.zoom_by(10.0),
                                 ),
@@ -3758,20 +3761,22 @@ fn meta_label(label: String, color: Color, _pal: &Palette) -> AnyView<State> {
     any(text(label).size(11.0).color(color))
 }
 
-/// `− 100% ＋` pane zoom control (0.47 `.pane-zoom`).
+/// `− 100% ＋` pane zoom control (0.47 `.pane-zoom`). `glyph_lift` raises the
+/// −/+ glyphs by that many logical pixels (1.0 in compare view).
 fn pane_zoom(
     percent: i32,
     key_prefix: &str,
     hover: &Option<String>,
     pal: &Palette,
+    glyph_lift: f64,
     on_minus: impl Fn(&mut State) + 'static,
     on_plus: impl Fn(&mut State) + 'static,
 ) -> AnyView<State> {
     let p = *pal;
     let minus_key = format!("{key_prefix}-minus");
     let plus_key = format!("{key_prefix}-plus");
-    let minus = pane_zoom_btn("−", minus_key, hover, pal, on_minus);
-    let plus = pane_zoom_btn("＋", plus_key, hover, pal, on_plus);
+    let minus = pane_zoom_btn("−", minus_key, hover, pal, glyph_lift, on_minus);
+    let plus = pane_zoom_btn("＋", plus_key, hover, pal, glyph_lift, on_plus);
     any(row()
         .cross_axis(CrossAxisAlignment::Center)
         .gap(4.0)
@@ -3794,17 +3799,21 @@ fn pane_zoom_btn(
     key: String,
     hover: &Option<String>,
     pal: &Palette,
+    glyph_lift: f64,
     on_press: impl Fn(&mut State) + 'static,
 ) -> AnyView<State> {
     let p = *pal;
     let hov = is_hover(hover, &key);
     let bg = if hov { p.hover } else { p.panel };
+    // Under centered Align, bottom padding of 2*lift raises the glyph by lift
+    // logical pixels without changing the 20×20 button box.
+    let glyph = Padding(
+        inset(0.0, 0.0, 0.0, glyph_lift * 2.0),
+        text(glyph.to_string()).size(12.0).color(p.text),
+    );
     let body = SizedBox(Some(20.0), Some(20.0)).child(
         container(
-            GestureDetector(Align(
-                Alignment::CENTER,
-                text(glyph.to_string()).size(12.0).color(p.text),
-            ))
+            GestureDetector(Align(Alignment::CENTER, glyph))
             .on_tap(on_press),
         )
         .fill(bg)
@@ -3839,10 +3848,12 @@ fn compare_toggle(
                 Align(
                     // Optically centre the glyph ink: the text line box sits a
                     // little high inside the 24 px pill, so nudge it up from
-                    // geometric centre.
+                    // geometric centre. The extra 8/3 px top pad then lowers the
+                    // label lockup by exactly 2 px (this alignment translates
+                    // only ¾ of extra top padding into content shift).
                     Alignment::new(0.0, -0.5),
                     Padding(
-                        inset(7.0, 0.0, 7.0, 0.0),
+                        inset(7.0, 8.0 / 3.0, 7.0, 0.0),
                         row()
                             .cross_axis(CrossAxisAlignment::Center)
                             .gap(4.0)
