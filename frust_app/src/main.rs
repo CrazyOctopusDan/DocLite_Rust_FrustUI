@@ -5,6 +5,7 @@
 mod app;
 mod diff;
 mod export;
+mod export_rich;
 mod formula;
 mod htmlmd;
 mod i18n;
@@ -22,11 +23,13 @@ mod win;
 use app::DocLite;
 use frust::{Decorations, DesktopConfig, DesktopIconData};
 
+use std::path::Path;
+
 /// Headless export used for verification and scripting:
-/// `doclite --export <html|print-html|docx|doc|rtf|txt|pdf> <input.md> [output]`.
+/// `doclite --export <html|print-html|docx|doc|rtf|wps|txt|pdf> <input.md> [output]`.
 fn run_cli_export(args: &[String]) -> i32 {
     let Some(kind) = args.first().map(|s| s.to_ascii_lowercase()) else {
-        eprintln!("usage: doclite --export <html|print-html|docx|doc|rtf|txt|pdf> <input.md> [output]");
+        eprintln!("usage: doclite --export <html|print-html|docx|doc|rtf|wps|txt|pdf> <input.md> [output]");
         return 2;
     };
     let Some(input) = args.get(1).map(std::path::PathBuf::from) else {
@@ -50,6 +53,7 @@ fn run_cli_export(args: &[String]) -> i32 {
         "print-html" => "print.html",
         "docx" => "docx",
         "doc" | "rtf" => "doc",
+        "wps" => "wps",
         "txt" => "txt",
         "pdf" => "pdf",
         other => {
@@ -62,20 +66,20 @@ fn run_cli_export(args: &[String]) -> i32 {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| input.with_extension(ext));
     let _ = info;
+    let page = model::PageSetup::default();
+    let base_dir = input.parent();
     let result = match kind.as_str() {
-        "html" => std::fs::write(&output, export::standalone_html(&doc, &title)).map_err(|e| e.to_string()),
+        "html" => std::fs::write(&output, export::standalone_html_for(&doc, &title, &page, base_dir)).map_err(|e| e.to_string()),
         "print-html" => {
-            let page = model::PageSetup::default();
-            std::fs::write(&output, export::standalone_print_html(&doc, &title, &page)).map_err(|e| e.to_string())
+            std::fs::write(&output, export::standalone_print_html_for(&doc, &title, &page, base_dir)).map_err(|e| e.to_string())
         }
-        "docx" => std::fs::write(&output, export::docx(&doc)).map_err(|e| e.to_string()),
-        "doc" | "rtf" => {
-            std::fs::write(&output, export::rtf(&doc).as_bytes()).map_err(|e| e.to_string())
+        "docx" => std::fs::write(&output, export::docx_for(&doc, &page, base_dir)).map_err(|e| e.to_string()),
+        "doc" | "rtf" | "wps" => {
+            std::fs::write(&output, export::rtf_for(&doc, &page, base_dir).as_bytes()).map_err(|e| e.to_string())
         }
         "txt" => std::fs::write(&output, export::plain_text(&doc).as_bytes()).map_err(|e| e.to_string()),
         "pdf" => {
-            let page = model::PageSetup::default();
-            let html = export::standalone_print_html(&doc, &title, &page);
+            let html = export::standalone_print_html_for(&doc, &title, &page, base_dir);
             export::export_pdf(&html, &output)
         }
         _ => unreachable!(),

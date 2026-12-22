@@ -7,21 +7,35 @@ use crate::markdown::{
 use crate::model::PageSetup;
 
 pub fn standalone_html(doc: &Document, title: &str) -> String {
-    build_html(doc, title, "@page{size:A4;margin:0;}")
+    crate::export_rich::html(doc, title, &PageSetup::default(), None, false)
+}
+
+pub fn standalone_html_for(
+    doc: &Document,
+    title: &str,
+    page: &PageSetup,
+    base_dir: Option<&Path>,
+) -> String {
+    crate::export_rich::html(doc, title, page, base_dir, false)
 }
 
 /// Print-ready HTML: `@page` follows the document page setup so the browser's
 /// print engine paginates at A4 (or the chosen size) with the configured
 /// margins, and the sheet gives up its screen chrome.
 pub fn standalone_print_html(doc: &Document, title: &str, page: &PageSetup) -> String {
-    let m = page.metrics();
-    let page_rule = format!(
-        "@page{{size:{:.2}mm {:.2}mm;margin:{:.2}mm {:.2}mm {:.2}mm {:.2}mm;}}",
-        m.width_mm, m.height_mm, page.margin_top, page.margin_right, page.margin_bottom, page.margin_left
-    );
-    build_html(doc, title, &page_rule)
+    crate::export_rich::html(doc, title, page, None, true)
 }
 
+pub fn standalone_print_html_for(
+    doc: &Document,
+    title: &str,
+    page: &PageSetup,
+    base_dir: Option<&Path>,
+) -> String {
+    crate::export_rich::html(doc, title, page, base_dir, true)
+}
+
+#[allow(dead_code)]
 fn build_html(doc: &Document, title: &str, page_rule: &str) -> String {
     let body = document_html_blocks(doc);
     format!(
@@ -191,6 +205,15 @@ fn rtf_runs(runs: &[Run]) -> String {
 }
 
 pub fn rtf(doc: &Document) -> String {
+    rtf_for(doc, &PageSetup::default(), None)
+}
+
+pub fn rtf_for(doc: &Document, page: &PageSetup, base_dir: Option<&Path>) -> String {
+    crate::export_rich::rtf(doc, page, base_dir)
+}
+
+#[allow(dead_code)]
+fn legacy_rtf(doc: &Document) -> String {
     let mut out = String::new();
     out.push_str(
         "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Microsoft YaHei;}{\\f1 Consolas;}}\\fs30\r\n",
@@ -363,6 +386,19 @@ fn docx_table(table: &crate::markdown::TableBlock) -> String {
 }
 
 pub fn docx(doc: &Document) -> Vec<u8> {
+    docx_for(doc, &PageSetup::default(), None)
+}
+
+pub fn docx_for(doc: &Document, page: &PageSetup, base_dir: Option<&Path>) -> Vec<u8> {
+    crate::export_rich::docx(doc, page, base_dir)
+}
+
+pub(crate) fn zip_store_local(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    zip_store(files)
+}
+
+#[allow(dead_code)]
+fn legacy_docx(doc: &Document) -> Vec<u8> {
     let mut document = String::new();
     document.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
     document.push_str("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>");

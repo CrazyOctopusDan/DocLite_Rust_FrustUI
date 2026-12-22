@@ -50,7 +50,7 @@ pub enum CompareSide {
     Render,
 }
 
-pub const APP_VERSION: &str = "0.49.0-j";
+pub const APP_VERSION: &str = "0.49.0-k";
 
 pub const SAMPLE_DOC: &str = r#"
 # 欢迎使用小文 Doc Lite
@@ -94,6 +94,7 @@ const editor = 'Doc Lite';
 pub enum ExportKind {
     Docx,
     Doc,
+    Wps,
     Pdf,
     Txt,
     Html,
@@ -1233,6 +1234,13 @@ impl State {
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "document".to_string());
+        let page = self.page;
+        let base_dir: Option<PathBuf> = self
+            .doc()
+            .path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let base_ref = base_dir.as_deref();
         let result: Result<PathBuf, String> = match kind {
             ExportKind::Html => rfd::FileDialog::new()
                 .add_filter("HTML", &["html", "htm"])
@@ -1240,7 +1248,7 @@ impl State {
                 .save_file()
                 .ok_or_else(|| "cancelled".to_string())
                 .and_then(|path| {
-                    let html = crate::export::standalone_html(&parsed, &title);
+                    let html = crate::export::standalone_html_for(&parsed, &title, &page, base_ref);
                     std::fs::write(&path, html).map_err(|e| e.to_string())?;
                     Ok(path)
                 }),
@@ -1250,7 +1258,7 @@ impl State {
                 .save_file()
                 .ok_or_else(|| "cancelled".to_string())
                 .and_then(|path| {
-                    let bytes = crate::export::docx(&parsed);
+                    let bytes = crate::export::docx_for(&parsed, &page, base_ref);
                     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
                     Ok(path)
                 }),
@@ -1260,7 +1268,17 @@ impl State {
                 .save_file()
                 .ok_or_else(|| "cancelled".to_string())
                 .and_then(|path| {
-                    let text = crate::export::rtf(&parsed);
+                    let text = crate::export::rtf_for(&parsed, &page, base_ref);
+                    std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+                    Ok(path)
+                }),
+            ExportKind::Wps => rfd::FileDialog::new()
+                .add_filter("WPS Writer", &["wps"])
+                .set_file_name(format!("{stem}.wps"))
+                .save_file()
+                .ok_or_else(|| "cancelled".to_string())
+                .and_then(|path| {
+                    let text = crate::export::rtf_for(&parsed, &page, base_ref);
                     std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
                     Ok(path)
                 }),
@@ -1280,7 +1298,7 @@ impl State {
                 .save_file()
                 .ok_or_else(|| "cancelled".to_string())
                 .and_then(|path| {
-                    let html = crate::export::standalone_print_html(&parsed, &title, &self.page);
+                    let html = crate::export::standalone_print_html_for(&parsed, &title, &page, base_ref);
                     crate::export::export_pdf(&html, &path)?;
                     Ok(path)
                 }),

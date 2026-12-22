@@ -395,6 +395,7 @@ mod imp {
     const DC_PAPERNAMES: u16 = 16;
     const DC_DUPLEX: u16 = 7;
     const DM_IN_BUFFER: u32 = 8;
+    const DM_IN_PROMPT: u32 = 4;
     const DM_DEFAULTSOURCE: u32 = 0x0000_0200;
     const DM_DUPLEX: u32 = 0x0000_1000;
     const GM_ADVANCED: i32 = 2;
@@ -499,8 +500,8 @@ mod imp {
         fn GetDefaultPrinterW(buffer: *mut u16, size: *mut u32) -> Bool;
         fn DocumentPropertiesW(
             hwnd: isize,
+            printer: Handle,
             device: *const u16,
-            output: *const u16,
             dev_mode_out: *mut u8,
             dev_mode_in: *const u8,
             mode: u32,
@@ -937,44 +938,59 @@ mod imp {
             return;
         }
         let device = wide(printer);
+        let mut handle: Handle = 0;
+        let opened = unsafe { OpenPrinterW(device.as_ptr(), &mut handle, std::ptr::null()) != 0 && handle != 0 };
+        let hprinter = if opened { handle } else { 0 };
         let needed = unsafe {
             DocumentPropertiesW(
                 0,
+                hprinter,
                 device.as_ptr(),
-                std::ptr::null(),
                 std::ptr::null_mut(),
                 std::ptr::null(),
                 0,
             )
         };
         if needed <= 0 {
+            if opened {
+                unsafe { ClosePrinter(handle) };
+            }
             return;
         }
         let mut dm = vec![0u8; needed as usize];
         let got = unsafe {
             DocumentPropertiesW(
                 0,
+                hprinter,
                 device.as_ptr(),
-                std::ptr::null(),
                 dm.as_mut_ptr(),
                 std::ptr::null(),
                 DM_OUT_BUFFER,
             )
         };
         if got < 0 {
+            if opened {
+                unsafe { ClosePrinter(handle) };
+            }
             return;
         }
         let hwnd = unsafe { GetForegroundWindow() };
         let mut out = vec![0u8; needed as usize];
+        // DM_IN_PROMPT displays the selected printer driver's own Print Setup
+        // property sheet; DM_IN_BUFFER seeds it with the current DEVMODE and
+        // DM_OUT_BUFFER writes the user's choices back into `out`.
         unsafe {
             DocumentPropertiesW(
                 hwnd,
+                hprinter,
                 device.as_ptr(),
-                std::ptr::null(),
                 out.as_mut_ptr(),
                 dm.as_ptr(),
-                DM_IN_BUFFER | DM_OUT_BUFFER,
+                DM_IN_PROMPT | DM_IN_BUFFER | DM_OUT_BUFFER,
             );
+        }
+        if opened {
+            unsafe { ClosePrinter(handle) };
         }
     }
 
@@ -1572,8 +1588,8 @@ mod imp {
         let needed = unsafe {
             DocumentPropertiesW(
                 0,
+                0,
                 device.as_ptr(),
-                std::ptr::null(),
                 std::ptr::null_mut(),
                 std::ptr::null(),
                 0,
@@ -1584,8 +1600,8 @@ mod imp {
             let got = unsafe {
                 DocumentPropertiesW(
                     0,
+                    0,
                     device.as_ptr(),
-                    std::ptr::null(),
                     devmode.as_mut_ptr(),
                     std::ptr::null(),
                     DM_OUT_BUFFER,

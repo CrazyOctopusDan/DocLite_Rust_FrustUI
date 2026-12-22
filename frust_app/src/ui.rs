@@ -5956,19 +5956,25 @@ fn dialog_layer(state: &State, pal: &Palette, dialog: Dialog) -> AnyView<State> 
                 item(
                     ExportKind::Docx,
                     t(lang, "Word 文档 (.docx)").to_string(),
-                    t(lang, "保留标题、列表、表格与基础样式").to_string(),
+                    t(lang, "按渲染版式导出：字体、行距、缩进、图片、表格、公式与图形").to_string(),
                     "ex-docx".into(),
                 ),
                 item(
                     ExportKind::Doc,
                     t(lang, "Word 97-2003 (.doc)").to_string(),
-                    t(lang, "RTF 兼容格式，Word / WPS 可直接打开").to_string(),
+                    t(lang, "按渲染版式导出，Word / WPS 可直接打开").to_string(),
                     "ex-doc".into(),
+                ),
+                item(
+                    ExportKind::Wps,
+                    t(lang, "WPS 文档 (.wps)").to_string(),
+                    t(lang, "按渲染版式导出，WPS Writer 可直接打开").to_string(),
+                    "ex-wps".into(),
                 ),
                 item(
                     ExportKind::Pdf,
                     t(lang, "PDF (.pdf)").to_string(),
-                    t(lang, "A4 版式，保留当前排版与图形").to_string(),
+                    t(lang, "按页面设置输出渲染版式（含图片、公式、图形）").to_string(),
                     "ex-pdf".into(),
                 ),
                 item(
