@@ -50,7 +50,7 @@ pub enum CompareSide {
     Render,
 }
 
-pub const APP_VERSION: &str = "0.50.1-f";
+pub const APP_VERSION: &str = "0.51.0-f";
 
 pub const SAMPLE_DOC: &str = r#"
 # 欢迎使用小文 Doc Lite
@@ -238,6 +238,8 @@ pub struct State {
     pub page: PageSetup,
     pub paginated: bool,
     pub popup: Popup,
+    /// Document id whose tab context menu is open.
+    pub tab_menu: Option<u64>,
     pub dialog: Option<Dialog>,
     pub hover: Option<String>,
     pub message: String,
@@ -448,8 +450,188 @@ impl State {
         self.active = i;
         self.was_in_table = false;
         self.popup = Popup::None;
+        self.tab_menu = None;
         self.adopt_view_mode(i);
         self.after_mode_change();
+    }
+
+    /// Right-click on a document tab: activate it and open its context menu.
+    pub fn show_tab_menu(&mut self, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        let id = self.docs[i].id;
+        self.activate(i);
+        self.ribbon_menu = None;
+        self.hover = None;
+        self.tab_menu = Some(id);
+    }
+
+    pub fn doc_index_by_id(&self, id: u64) -> Option<usize> {
+        self.docs.iter().position(|d| d.id == id)
+    }
+
+    pub fn save_doc_id(&mut self, id: u64) -> bool {
+        if let Some(i) = self.doc_index_by_id(id) {
+            self.save_index(i)
+        } else {
+            false
+        }
+    }
+
+    pub fn save_as_doc_id(&mut self, id: u64) -> bool {
+        if let Some(i) = self.doc_index_by_id(id) {
+            self.save_as_index(i)
+        } else {
+            false
+        }
+    }
+
+    pub fn toggle_doc_pin(&mut self, id: u64) {
+        if let Some(i) = self.doc_index_by_id(id) {
+            self.docs[i].pinned = !self.docs[i].pinned;
+            let pinned = self.docs[i].pinned;
+            self.message = if pinned {
+                self.tr("已固定标签")
+            } else {
+                self.tr("已取消固定标签")
+            };
+        }
+    }
+
+    pub fn open_doc_location(&mut self, id: u64) {
+        let Some(path) = self
+            .doc_index_by_id(id)
+            .and_then(|i| self.docs[i].path.clone())
+        else {
+            self.message = self.tr("请先保存文件");
+            return;
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{}\"", path.display()))
+                .spawn();
+        }
+        #[cfg(not(windows))]
+        {
+            if let Some(dir) = path.parent() {
+                let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+            }
+        }
+    }
+
+    pub fn open_doc_in_new_window(&mut self, id: u64) {
+        let Some(path) = self
+            .doc_index_by_id(id)
+            .and_then(|i| self.docs[i].path.clone())
+        else {
+            self.message = self.tr("请先保存文件");
+            return;
+        };
+        let exe = match std::env::current_exe() {
+            Ok(v) => v,
+            Err(err) => {
+                self.message = format!("{}: {err}", self.tr("无法打开独立窗口"));
+                return;
+            }
+        };
+        match std::process::Command::new(exe).arg(&path).spawn() {
+            Ok(_) => self.message = self.tr("已在新窗口打开"),
+            Err(err) => self.message = format!("{}: {err}", self.tr("无法打开独立窗口")),
+        }
+    }
+
+    pub fn request_close_id(&mut self, id: u64) {
+        if let Some(i) = self.doc_index_by_id(id) {
+            self.request_close(i);
+        }
+    }
+
+    /// Requests closing the tabs with `ids`; keeps `keep` active if it
+    /// survives. Dirty tabs share one confirmation dialog (save all / discard
+    /// all / cancel).
+    pub fn request_close_ids(&mut self, ids: Vec<u64>, keep: Option<u64>) {
+        let ids: Vec<u64> = ids
+            .into_iter()
+            .filter(|id| self.docs.iter().any(|d| d.id == *id))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let dirty = self
+            .docs
+            .iter()
+            .any(|d| ids.contains(&d.id) && d.is_dirty());
+        if dirty {
+            self.dialog = Some(Dialog::ConfirmCloseMany { ids, keep });
+        } else {
+            self.close_docs_by_id(&ids, keep);
+        }
+    }
+
+    pub fn close_other_tabs(&mut self, id: u64) {
+        let ids: Vec<u64> = self
+            .docs
+            .iter()
+            .filter(|d| d.id != id)
+            .map(|d| d.id)
+            .collect();
+        self.request_close_ids(ids, Some(id));
+    }
+
+    pub fn close_tabs_to_right(&mut self, id: u64) {
+        let Some(i) = self.doc_index_by_id(id) else {
+            return;
+        };
+        let ids: Vec<u64> = self.docs[i + 1..].iter().map(|d| d.id).collect();
+        self.request_close_ids(ids, Some(id));
+    }
+
+    pub fn close_all_tabs(&mut self) {
+        let ids: Vec<u64> = self.docs.iter().map(|d| d.id).collect();
+        self.request_close_ids(ids, None);
+    }
+
+    pub fn close_docs_by_id(&mut self, ids: &[u64], keep: Option<u64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let active_id = self.docs.get(self.active_index()).map(|d| d.id);
+        let old_active = self.active;
+        self.docs.retain(|d| !ids.contains(&d.id));
+        self.tab_selection
+            .retain(|id| self.docs.iter().any(|d| d.id == *id));
+        if let Some(id) = self.compare_target
+            && !self.docs.iter().any(|d| d.id == id)
+        {
+            self.compare_target = None;
+        }
+        if self.docs.is_empty() {
+            self.untitled_seq += 1;
+            let name = format!("{}{}.md", t(self.lang, "未命名"), self.untitled_seq);
+            let id = self.alloc_doc_id();
+            let mut doc = Doc::new(id, name, "");
+            doc.apply_look(self.appearance, &self.page, self.paginated);
+            self.docs.push(doc);
+            self.active = 0;
+        } else if let Some(k) = keep
+            && let Some(pos) = self.doc_index_by_id(k)
+        {
+            self.active = pos;
+        } else if let Some(aid) = active_id
+            && let Some(pos) = self.doc_index_by_id(aid)
+        {
+            self.active = pos;
+        } else {
+            self.active = old_active.min(self.docs.len() - 1);
+        }
+        self.tab_menu = None;
+        self.hover = None;
+        self.adopt_view_mode(self.active);
+        self.after_mode_change();
+        self.message = self.tr("已关闭");
     }
 
     /// Plain or Ctrl-modified click on a document tab. A Ctrl+click records
@@ -776,6 +958,7 @@ impl State {
         let mut doc = Doc::new(id, name, "");
         doc.apply_look(self.appearance, &self.page, self.paginated);
         self.tab_selection.clear();
+        self.tab_menu = None;
         self.docs.push(doc);
         self.active = self.docs.len() - 1;
         self.adopt_view_mode(self.active);
@@ -818,6 +1001,7 @@ impl State {
         doc.apply_look(self.appearance, &self.page, self.paginated);
         doc.editor.mark_saved();
         self.tab_selection.clear();
+        self.tab_menu = None;
         if single_pristine {
             self.docs[0] = doc;
             self.active = 0;
@@ -894,6 +1078,7 @@ impl State {
             return;
         }
         let closed_id = self.docs[i].id;
+        self.tab_menu = None;
         self.docs.remove(i);
         self.tab_selection.retain(|&id| id != closed_id);
         // A compare target that was just closed falls back to "follow".
@@ -1917,6 +2102,14 @@ fn apply_demo_hooks(state: &mut State) {
             state.popup = Popup::PasteMode;
         }
     }
+    if let Ok(idx) = std::env::var("DOCLITE_TABMENU") {
+        let i = idx.parse::<usize>().unwrap_or(state.active);
+        state.show_tab_menu(i);
+    }
+    if std::env::var("DOCLITE_PIN").map(|v| v == "1").unwrap_or(false) {
+        let i = state.active_index();
+        state.docs[i].pinned = true;
+    }
     if let Ok(zoom) = std::env::var("DOCLITE_ZOOM") {
         if let Ok(z) = zoom.parse::<f32>() {
             state.set_zoom(z);
@@ -1943,6 +2136,10 @@ fn apply_demo_hooks(state: &mut State) {
             "preview" => state.open_print_preview(),
             "print" => state.open_print_settings(),
             "find" => state.find.open = true,
+            "docprops" => {
+                let id = state.doc().id;
+                state.dialog = Some(Dialog::DocProperties(id));
+            }
             _ => {}
         }
     }
@@ -1971,6 +2168,7 @@ impl Component for DocLite {
             // 0.47 defaults: rendered view with paginated pages.
             paginated: true,
             popup: Popup::None,
+            tab_menu: None,
             dialog: None,
             hover: None,
             message: t(lang, "就绪").to_string(),

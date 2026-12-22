@@ -215,6 +215,8 @@ pub struct Doc {
     pub path: Option<PathBuf>,
     /// File name for documents that have not been saved yet.
     pub untitled: String,
+    /// Tab is pinned via the tab context menu.
+    pub pinned: bool,
     pub mode: DocMode,
     pub zoom: f32,
     /// Encoding / BOM / EOL remembered from the opened file.
@@ -238,6 +240,7 @@ impl Doc {
             split: None,
             path: None,
             untitled,
+            pinned: false,
             mode: DocMode::Render,
             zoom: 1.0,
             meta: FileMeta::default(),
@@ -465,6 +468,8 @@ pub enum Dialog {
     PrintPreview,
     PrintSettings,
     FindBar,
+    DocProperties(u64),
+    ConfirmCloseMany { ids: Vec<u64>, keep: Option<u64> },
 }
 
 /// An open popup menu anchored inside the ribbon / title bar.

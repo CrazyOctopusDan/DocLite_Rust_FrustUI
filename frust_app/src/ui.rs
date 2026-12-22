@@ -1771,6 +1771,7 @@ fn close_button(pal: &Palette, hover: &Option<String>) -> AnyView<State> {
 
 enum TabStripAction {
     Click { index: usize, ctrl: bool },
+    Context { index: usize },
     Close(usize),
     Reorder { from: usize, to: usize },
 }
@@ -1940,6 +1941,14 @@ impl frust::authoring::Widget for DocTabStripWidget {
         use frust::authoring::{EventResult, InputEvent, PointerButton, PointerPhase};
         if let InputEvent::Pointer(pe) = event {
             match pe.phase {
+                PointerPhase::Down if pe.button == PointerButton::Secondary => {
+                    if let Some(i) = self.tab_at(pe.position) {
+                        (self.on_action)(ctx, TabStripAction::Context { index: i });
+                        ctx.request_redraw();
+                        return EventResult::Handled;
+                    }
+                    return EventResult::Ignored;
+                }
                 PointerPhase::Down if pe.button == PointerButton::Primary => {
                     if let Some(i) = self.tab_at(pe.position) {
                         let on_close = self
@@ -2063,6 +2072,268 @@ impl frust::authoring::Widget for DocTabStripWidget {
     frust::authoring::visit_children!(tabs, actions);
 }
 
+fn tab_ctx_sep(pal: &Palette) -> AnyView<State> {
+    any(Padding(
+        inset(0.0, 3.0, 0.0, 3.0),
+        SizedBox(Some(236.0), Some(1.0))
+            .child(colored_box::<State>().fill(pal.border).expand()),
+    ))
+}
+
+fn tab_ctx_item(
+    label: String,
+    key: String,
+    icon: Option<StrokedIconSource>,
+    enabled: bool,
+    hover: &Option<String>,
+    pal: &Palette,
+    on_press: impl Fn(&mut State) + 'static,
+) -> AnyView<State> {
+    let p = *pal;
+    let hov = is_hover(hover, &key);
+    let bg = if enabled && hov { p.hover } else { p.panel };
+    let fg = if enabled { p.text } else { p.muted };
+    let mut content = row().cross_axis(CrossAxisAlignment::Center).gap(8.0);
+    if let Some(ic) = icon {
+        content = content.child(any(
+            frust::icon(ic).size(15.0).stroke_width(1.8).color(fg),
+        ));
+    } else {
+        content = content.child(any(SizedBox(Some(15.0), Some(15.0)).child(
+            colored_box::<State>().fill(clear()).expand(),
+        )));
+    }
+    content = content.child(any(text(label).size(12.5).color(fg)));
+    let view = SizedBox(Some(236.0), Some(31.0)).child(
+        GestureDetector(
+            container(Padding(
+                inset(10.0, 0.0, 10.0, 0.0),
+                Align(Alignment::new(-1.0, 0.0), content),
+            ))
+            .fill(bg),
+        )
+        .on_tap(move |s: &mut State| {
+            if enabled {
+                s.tab_menu = None;
+                s.hover = None;
+                on_press(s);
+            }
+        }),
+    );
+    hover_wrap(any(view), key)
+}
+
+fn tab_ctx_top_row(id: u64, hover: &Option<String>, pal: &Palette, lang: Lang) -> AnyView<State> {
+    let p = *pal;
+    let save_key = "tctx-save".to_string();
+    let saveas_key = "tctx-saveas".to_string();
+    let save_hov = is_hover(hover, &save_key);
+    let saveas_hov = is_hover(hover, &saveas_key);
+    let save_content = row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .gap(8.0)
+        .child(any(
+            frust::icon(icons::SAVE)
+                .size(15.0)
+                .stroke_width(1.8)
+                .color(p.text),
+        ))
+        .child(any(
+            text(t(lang, "保存").to_string())
+                .size(12.5)
+                .color(p.text),
+        ));
+    let left = SizedBox(Some(149.0), Some(32.0)).child(
+        GestureDetector(
+            container(Padding(
+                inset(10.0, 0.0, 10.0, 0.0),
+                Align(Alignment::new(-1.0, 0.0), save_content),
+            ))
+            .fill(if save_hov { p.hover } else { p.panel }),
+        )
+        .on_tap(move |s: &mut State| {
+            s.tab_menu = None;
+            s.hover = None;
+            s.save_doc_id(id);
+        }),
+    );
+    let left = hover_wrap(any(left), save_key);
+    let right = SizedBox(Some(86.0), Some(32.0)).child(
+        GestureDetector(
+            container(Align(
+                Alignment::CENTER,
+                text(t(lang, "另存为").to_string())
+                    .size(12.5)
+                    .color(p.text),
+            ))
+            .fill(if saveas_hov { p.hover } else { p.panel }),
+        )
+        .on_tap(move |s: &mut State| {
+            s.tab_menu = None;
+            s.hover = None;
+            s.save_as_doc_id(id);
+        }),
+    );
+    let right = hover_wrap(any(right), saveas_key);
+    let sep = SizedBox(Some(1.0), Some(18.0)).child(
+        colored_box::<State>().fill(p.border).expand(),
+    );
+    any(row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .child(left)
+        .child(any(sep))
+        .child(right))
+}
+
+fn tab_ctx_bottom_cell(
+    label: String,
+    key: String,
+    enabled: bool,
+    hover: &Option<String>,
+    pal: &Palette,
+    on_press: impl Fn(&mut State) + 'static,
+) -> AnyView<State> {
+    let p = *pal;
+    let hov = is_hover(hover, &key);
+    let bg = if enabled && hov { p.hover } else { p.panel };
+    let fg = if enabled { p.text } else { p.muted };
+    let view = SizedBox(Some(78.0), Some(30.0)).child(
+        GestureDetector(
+            container(Align(
+                Alignment::CENTER,
+                text(label).size(12.0).color(fg),
+            ))
+            .fill(bg),
+        )
+        .on_tap(move |s: &mut State| {
+            if enabled {
+                s.tab_menu = None;
+                s.hover = None;
+                on_press(s);
+            }
+        }),
+    );
+    hover_wrap(any(view), key)
+}
+
+/// WPS-style document tab context menu: save/save-as header, file actions,
+/// pin / properties / open-in-new-window, close and batch-close footer.
+fn tab_context_menu(state: &State, pal: &Palette, id: u64) -> AnyView<State> {
+    let p = *pal;
+    let lang = state.lang;
+    let hover = &state.hover;
+    if state.doc_index_by_id(id).is_none() {
+        return any(SizedBox(Some(1.0), Some(1.0)));
+    }
+    let idx = state.doc_index_by_id(id).unwrap();
+    let saved = state.docs[idx].path.is_some();
+    let pinned = state.docs[idx].pinned;
+    let has_other = state.docs.len() > 1;
+    let has_right = idx + 1 < state.docs.len();
+    let mut items: Vec<AnyView<State>> = Vec::new();
+    items.push(tab_ctx_top_row(id, hover, pal, lang));
+    items.push(tab_ctx_sep(pal));
+    items.push(tab_ctx_item(
+        t(lang, "打开文件位置").to_string(),
+        "tctx-location".into(),
+        None,
+        saved,
+        hover,
+        pal,
+        move |s: &mut State| s.open_doc_location(id),
+    ));
+    items.push(tab_ctx_item(
+        t(lang, "导出为…").to_string(),
+        "tctx-export".into(),
+        None,
+        true,
+        hover,
+        pal,
+        move |s: &mut State| s.dialog = Some(Dialog::Export),
+    ));
+    items.push(tab_ctx_sep(pal));
+    items.push(tab_ctx_item(
+        t(lang, "属性").to_string(),
+        "tctx-props".into(),
+        None,
+        true,
+        hover,
+        pal,
+        move |s: &mut State| s.dialog = Some(Dialog::DocProperties(id)),
+    ));
+    items.push(tab_ctx_item(
+        t(
+            lang,
+            if pinned {
+                "取消固定标签"
+            } else {
+                "固定标签"
+            },
+        )
+        .to_string(),
+        "tctx-pin".into(),
+        Some(icons::STAR),
+        true,
+        hover,
+        pal,
+        move |s: &mut State| s.toggle_doc_pin(id),
+    ));
+    items.push(tab_ctx_item(
+        t(lang, "作为独立窗口显示").to_string(),
+        "tctx-newwin".into(),
+        None,
+        true,
+        hover,
+        pal,
+        move |s: &mut State| s.open_doc_in_new_window(id),
+    ));
+    items.push(tab_ctx_sep(pal));
+    items.push(tab_ctx_item(
+        t(lang, "关闭").to_string(),
+        "tctx-close".into(),
+        Some(icons::X),
+        true,
+        hover,
+        pal,
+        move |s: &mut State| s.request_close_id(id),
+    ));
+    let sep = || {
+        any(SizedBox(Some(1.0), Some(14.0)).child(
+            colored_box::<State>().fill(p.border).expand(),
+        ))
+    };
+    let bottom = row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .child(tab_ctx_bottom_cell(
+            t(lang, "关闭其他").to_string(),
+            "tctx-close-others".into(),
+            has_other,
+            hover,
+            pal,
+            move |s: &mut State| s.close_other_tabs(id),
+        ))
+        .child(sep())
+        .child(tab_ctx_bottom_cell(
+            t(lang, "右侧").to_string(),
+            "tctx-close-right".into(),
+            has_right,
+            hover,
+            pal,
+            move |s: &mut State| s.close_tabs_to_right(id),
+        ))
+        .child(sep())
+        .child(tab_ctx_bottom_cell(
+            t(lang, "全部").to_string(),
+            "tctx-close-all".into(),
+            !state.docs.is_empty(),
+            hover,
+            pal,
+            move |s: &mut State| s.close_all_tabs(),
+        ));
+    items.push(any(bottom));
+    menu_panel(items, pal, 244.0)
+}
+
 fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
     let hover = &state.hover;
     let p = *pal;
@@ -2070,6 +2341,8 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
     for (i, doc) in state.docs.iter().enumerate() {
         let active = i == state.active;
         let selected = state.tab_selection.contains(&doc.id);
+        let tab_id = doc.id;
+        let pinned = doc.pinned;
         let bg = if selected {
             p.accent_weak
         } else if active {
@@ -2102,8 +2375,16 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
         let mut tab_row = row()
             .cross_axis(CrossAxisAlignment::Center)
             .gap(5.0)
-            .child(any(tab_icon))
-            .child(any(title_view));
+            .child(any(tab_icon));
+        if pinned {
+            tab_row = tab_row.child(any(
+                frust::icon(icons::STAR)
+                    .size(11.5)
+                    .stroke_width(1.8)
+                    .color(if active || selected { p.accent } else { p.muted }),
+            ));
+        }
+        tab_row = tab_row.child(any(title_view));
         if dirty {
             tab_row = tab_row.child(any(text("●".to_string()).size(7.0).color(p.dirty)));
         }
@@ -2138,7 +2419,24 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
         // separator (0.47 dom-tab shape).
         .radius(frust::authoring::CornerRadii::new(6.0, 6.0, 0.0, 0.0))
         .border(border_color, 1.0);
-        tabs.push(any(SizedBox(None, Some(31.0)).child(inner)));
+        let tab_menu = if state.tab_menu == Some(tab_id) {
+            Some(tab_context_menu(state, pal, tab_id))
+        } else {
+            None
+        };
+        let tab_body = any(SizedBox(None, Some(31.0)).child(inner));
+        let tab_view = overlay_portal(tab_body)
+            .overlay(tab_menu)
+            .placement(OverlayPlacement::on(OverlaySide::Bottom))
+            .on_outside_tap(|s: &mut State| {
+                s.tab_menu = None;
+                s.hover = None;
+            })
+            .on_escape(|s: &mut State| {
+                s.tab_menu = None;
+                s.hover = None;
+            });
+        tabs.push(any(tab_view));
     }
 
     let new_menu_open = state.popup == Popup::NewTab;
@@ -2238,6 +2536,7 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
     let on_action: frust::authoring::TypedArgCallback<State, TabStripAction> =
         Rc::new(|s: &mut State, action| match action {
             TabStripAction::Click { index, ctrl } => s.click_doc_tab(index, ctrl),
+            TabStripAction::Context { index } => s.show_tab_menu(index),
             TabStripAction::Close(index) => s.request_close(index),
             TabStripAction::Reorder { from, to } => s.move_doc_tab(from, to),
         });
@@ -2478,6 +2777,8 @@ fn ribbon(state: &State, pal: &Palette) -> AnyView<State> {
         child: any(col),
         on_context: Rc::new(|s: &mut State, (x, y): (f64, f64)| {
             s.ribbon_menu = Some((x, y + RIBBON_CHROME_TOP));
+            s.tab_menu = None;
+            s.hover = None;
             s.popup = Popup::None;
             s.hover = None;
         }),
@@ -6143,6 +6444,129 @@ fn dialog_layer(state: &State, pal: &Palette, dialog: Dialog) -> AnyView<State> 
                 }),
             ];
             dialog_panel(t(lang, "插入公式").to_string(), 500.0, pal, body, buttons)
+        }
+        Dialog::DocProperties(id) => {
+            let doc = state.docs.iter().find(|d| d.id == id);
+            let mut rows: Vec<AnyView<State>> = Vec::new();
+            if let Some(doc) = doc {
+                let md = doc.markdown();
+                let path_text = match &doc.path {
+                    Some(path) => path.display().to_string(),
+                    None => t(lang, "尚未保存").to_string(),
+                };
+                let bytes = doc
+                    .path
+                    .as_ref()
+                    .and_then(|path| std::fs::metadata(path).ok())
+                    .map(|m| m.len())
+                    .unwrap_or(md.len() as u64);
+                let size_text = if bytes >= 1024 {
+                    format!("{:.1} KB ({} 字节)", bytes as f64 / 1024.0, bytes)
+                } else {
+                    format!("{bytes} 字节")
+                };
+                let lines = md.lines().count();
+                let words = doc.editor.word_count();
+                let chars = crate::app::char_count_without_whitespace(&md);
+                let pairs: Vec<(String, String)> = vec![
+                    (t(lang, "文件名").to_string(), doc.title(lang)),
+                    (
+                        t(lang, "类型").to_string(),
+                        "Markdown 文档 (*.md)".to_string(),
+                    ),
+                    (t(lang, "位置").to_string(), path_text),
+                    (t(lang, "大小").to_string(), size_text),
+                    (t(lang, "行数").to_string(), lines.to_string()),
+                    (t(lang, "字数").to_string(), words.to_string()),
+                    (t(lang, "字符数").to_string(), chars.to_string()),
+                    (
+                        t(lang, "编码").to_string(),
+                        doc.meta.encoding.to_uppercase(),
+                    ),
+                    (t(lang, "换行符").to_string(), doc.meta.eol.to_uppercase()),
+                ];
+                for (label, value) in pairs {
+                    rows.push(any(row()
+                        .cross_axis(CrossAxisAlignment::Start)
+                        .gap(10.0)
+                        .child(any(SizedBox(Some(64.0), None).child(
+                            text(label).size(12.0).color(p.muted),
+                        )))
+                        .child(any(SizedBox(Some(430.0), None).child(
+                            text(value).size(12.0).color(p.text),
+                        )))));
+                }
+            }
+            let body = vec![any(column().gap(9.0).children(rows))];
+            let buttons = vec![dialog_button(
+                t(lang, "确定").to_string(),
+                "dlg-ok".into(),
+                true,
+                hover,
+                pal,
+                |s| s.dialog = None,
+            )];
+            dialog_panel(t(lang, "属性").to_string(), 560.0, pal, body, buttons)
+        }
+        Dialog::ConfirmCloseMany { ids, keep } => {
+            let body = vec![dialog_text(
+                t(
+                    lang,
+                    "所选文档中有未保存的更改，继续操作将丢失这些更改。确定继续吗？",
+                )
+                .to_string(),
+                12.5,
+                p.text,
+            )];
+            let ids_save = ids.clone();
+            let ids_discard = ids.clone();
+            let buttons = vec![
+                dialog_button(
+                    t(lang, "保存").to_string(),
+                    "dlg-save".into(),
+                    true,
+                    hover,
+                    pal,
+                    move |s: &mut State| {
+                        s.dialog = None;
+                        let mut ok = true;
+                        for id in &ids_save {
+                            let dirty = s
+                                .docs
+                                .iter()
+                                .any(|d| d.id == *id && d.is_dirty());
+                            if dirty && !s.save_doc_id(*id) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if ok {
+                            let ids_now: Vec<u64> = ids_save.clone();
+                            s.close_docs_by_id(&ids_now, keep);
+                        }
+                    },
+                ),
+                dialog_button(
+                    t(lang, "不保存").to_string(),
+                    "dlg-discard".into(),
+                    false,
+                    hover,
+                    pal,
+                    move |s: &mut State| {
+                        s.dialog = None;
+                        s.close_docs_by_id(&ids_discard, keep);
+                    },
+                ),
+                dialog_button(
+                    t(lang, "取消").to_string(),
+                    "dlg-cancel".into(),
+                    false,
+                    hover,
+                    pal,
+                    |s: &mut State| s.dialog = None,
+                ),
+            ];
+            dialog_panel(t(lang, "关闭").to_string(), 420.0, pal, body, buttons)
         }
         Dialog::ConfirmClose(i) => {
             let body = vec![dialog_text(
