@@ -13,6 +13,7 @@ mod markdown;
 mod mermaid;
 mod model;
 mod paste;
+mod print;
 mod renderers;
 mod theme;
 mod ui;
@@ -106,6 +107,60 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--export") {
         std::process::exit(run_cli_export(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some("--printers") {
+        let (list, default) = print::list_printers();
+        let text = format!("default: {}\n{}", default, list.join("\n"));
+        if let Some(out) = args.get(1) {
+            let _ = std::fs::write(out, text);
+        } else {
+            println!("{text}");
+        }
+        std::process::exit(0);
+    }
+    if args.first().map(String::as_str) == Some("--print-pdf") {
+        let Some(input) = args.get(1).map(std::path::PathBuf::from) else {
+            std::process::exit(2);
+        };
+        let Some(output) = args.get(2).map(std::path::PathBuf::from) else {
+            std::process::exit(2);
+        };
+        let printer = args
+            .get(3)
+            .cloned()
+            .unwrap_or_else(|| "Microsoft Print to PDF".to_string());
+        let Ok(text) = std::fs::read_to_string(&input) else {
+            std::process::exit(1);
+        };
+        let doc = markdown::parse(&text);
+        let page = model::PageSetup::default();
+        let title = input
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "document".to_string());
+        let result = print::print_document(
+            &doc,
+            &title,
+            &page,
+            &printer,
+            1,
+            "",
+            Some(output.as_path()),
+        );
+        let code = match result {
+            Ok(pages) => {
+                let _ = std::fs::write(
+                    output.with_extension("log"),
+                    format!("ok pages={} printer={}", pages, printer),
+                );
+                0
+            }
+            Err(err) => {
+                let _ = std::fs::write(output.with_extension("log"), format!("error: {}", err));
+                1
+            }
+        };
+        std::process::exit(code);
     }
     // Pin DirectX 12 on Windows unless the operator explicitly overrides
     // `WGPU_BACKEND`: wgpu's default adapter enumeration can land on a

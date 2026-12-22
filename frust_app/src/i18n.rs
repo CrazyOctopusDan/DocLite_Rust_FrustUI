@@ -380,6 +380,24 @@ fn en(zh: &str) -> Option<&'static str> {
         "只保留文字与换行" => "Keep text and line breaks only",
         "把源码解析为标题、列表等" => "Parse the source into headings, lists and more",
         "把剪贴板图片插入正文" => "Insert the clipboard image into the text",
+        // in-app print settings (0.49.0-i)
+        "打印设置" => "Print settings",
+        "文档" => "Document",
+        "共" => "Total",
+        "页" => "pages",
+        "打印机" => "Printer",
+        "份数" => "Copies",
+        "页码范围" => "Pages",
+        "全部（如 1-3,5）" => "All (e.g. 1-3,5)",
+        "刷新" => "Refresh",
+        "未找到打印机，请先在系统中安装打印机" => {
+            "No printer found. Install a printer in the system first."
+        }
+        "打印将使用当前页面设置，可在页面设置中调整纸张与页边距。" => {
+            "Printing uses the current page setup; adjust paper and margins in Page setup."
+        }
+        "打印任务已发送" => "Print job sent",
+        "份数应为 1–99" => "Copies must be between 1 and 99",
         _ => return None,
     })
 }

@@ -50,7 +50,7 @@ pub enum CompareSide {
     Render,
 }
 
-pub const APP_VERSION: &str = "0.49.0-h";
+pub const APP_VERSION: &str = "0.49.0-i";
 
 pub const SAMPLE_DOC: &str = r#"
 # 欢迎使用小文 Doc Lite
@@ -258,6 +258,15 @@ pub struct State {
     pub ribbon_menu: Option<(f64, f64)>,
     pub ribbon_last_tab_click: Option<(Tab, Instant)>,
     pub print: Option<frust_markdown_editor::EditorState>,
+    // -- in-app print settings dialog ----------------------------------------
+    pub printers: Vec<String>,
+    pub print_default: String,
+    pub print_printer: String,
+    pub print_copies: String,
+    pub print_range: String,
+    pub print_error: String,
+    pub print_page_count: usize,
+    pub print_from_preview: bool,
     pub margin_fields: [String; 4],
     pub paste_mode: crate::model::PasteMode,
     /// The caret was inside a table during the previous frame (drives the
@@ -1272,18 +1281,111 @@ impl State {
         self.dialog = None;
     }
 
-    /// Prints the document: PDF via Edge, then the system print verb.
+    /// Opens DocLite's own print settings dialog (printer, copies, page
+    /// range). Printing itself goes straight to the spooler via GDI once the
+    /// user confirms; no external editor is ever launched.
     pub fn print_doc(&mut self) {
+        self.open_print_settings();
+    }
+
+    pub fn open_print_settings(&mut self) {
+        self.print_from_preview = matches!(self.dialog, Some(Dialog::PrintPreview));
+        self.refresh_printers();
+        self.recalc_print_pages();
+        self.print_error.clear();
+        self.dialog = Some(Dialog::PrintSettings);
+        self.popup = Popup::None;
+    }
+
+    pub fn refresh_printers(&mut self) {
+        let (mut list, default) = crate::print::list_printers();
+        if let Ok(pref) = std::env::var("DOCLITE_PRINTER") {
+            let pref = pref.trim().to_string();
+            if !pref.is_empty() {
+                if !list.contains(&pref) {
+                    list.insert(0, pref.clone());
+                }
+                self.printers = list;
+                self.print_default = default;
+                self.print_printer = pref;
+                return;
+            }
+        }
+        self.printers = list;
+        self.print_default = default.clone();
+        if self.print_printer.is_empty() || !self.printers.contains(&self.print_printer) {
+            self.print_printer = if !default.is_empty() && self.printers.contains(&default) {
+                default
+            } else {
+                self.printers.first().cloned().unwrap_or_default()
+            };
+        }
+    }
+
+    pub fn recalc_print_pages(&mut self) {
+        let parsed = crate::markdown::parse(&self.doc().markdown());
+        self.print_page_count = crate::print::page_count(&parsed, &self.page);
+    }
+
+    pub fn refresh_print_dialog(&mut self) {
+        self.refresh_printers();
+        self.recalc_print_pages();
+        self.print_error.clear();
+    }
+
+    pub fn cancel_print_settings(&mut self) {
+        self.print_error.clear();
+        if self.print_from_preview && self.print.is_some() {
+            self.dialog = Some(Dialog::PrintPreview);
+        } else {
+            self.dialog = None;
+        }
+        self.print_from_preview = false;
+    }
+
+    pub fn confirm_print(&mut self) {
+        let printer = self.print_printer.trim().to_string();
+        if printer.is_empty() {
+            self.print_error = self.tr("未找到打印机，请先在系统中安装打印机");
+            return;
+        }
+        let copies: u32 = match self.print_copies.trim().parse::<u32>() {
+            Ok(n) if (1..=99).contains(&n) => n,
+            _ => {
+                self.print_error = self.tr("份数应为 1–99");
+                return;
+            }
+        };
         let parsed = crate::markdown::parse(&self.doc().markdown());
         let title = self.doc().title(self.lang);
-        let html = crate::export::standalone_print_html(&parsed, &title, &self.page);
-        let pdf = std::env::temp_dir().join("doclite_print.pdf");
-        match crate::export::export_pdf(&html, &pdf) {
-            Ok(()) => match crate::export::print_pdf(&pdf) {
-                Ok(()) => self.message = t(self.lang, "打印").to_string(),
-                Err(e) => self.message = e,
-            },
-            Err(e) => self.message = e,
+        let out = std::env::var("DOCLITE_PRINT_OUT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        match crate::print::print_document(
+            &parsed,
+            &title,
+            &self.page,
+            &printer,
+            copies,
+            self.print_range.trim(),
+            out.as_deref(),
+        ) {
+            Ok(count) => {
+                self.print_error.clear();
+                self.dialog = None;
+                self.print = None;
+                self.print_from_preview = false;
+                self.message = format!(
+                    "{} · {} {}",
+                    self.tr("打印任务已发送"),
+                    count,
+                    self.tr("页")
+                );
+            }
+            Err(err) => {
+                self.print_error = err;
+            }
         }
     }
 
@@ -1687,6 +1789,7 @@ fn apply_demo_hooks(state: &mut State) {
             "formula" => state.open_insert(Dialog::InsertFormula),
             "link" => state.open_insert(Dialog::InsertLink),
             "preview" => state.open_print_preview(),
+            "print" => state.open_print_settings(),
             "find" => state.find.open = true,
             _ => {}
         }
@@ -1732,6 +1835,14 @@ impl Component for DocLite {
             ribbon_menu: None,
             ribbon_last_tab_click: None,
             print: None,
+            printers: Vec::new(),
+            print_default: String::new(),
+            print_printer: String::new(),
+            print_copies: "1".to_string(),
+            print_range: String::new(),
+            print_error: String::new(),
+            print_page_count: 0,
+            print_from_preview: false,
             margin_fields: [
                 fmt_mm(25.4),
                 fmt_mm(25.4),

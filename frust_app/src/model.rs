@@ -453,6 +453,7 @@ pub enum Dialog {
     ConfirmClose(usize),
     ConfirmExit,
     PrintPreview,
+    PrintSettings,
     FindBar,
 }
 

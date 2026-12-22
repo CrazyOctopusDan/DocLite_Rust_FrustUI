@@ -3872,12 +3872,6 @@ fn workspace(state: &mut State, pal: &Palette) -> AnyView<State> {
                 ],
                 pal,
             );
-            let left_body: AnyView<State> = if let Some(d) = diff.as_ref() {
-                diff_pane(state, pal, d.left.clone(), true, dark)
-            } else {
-                pane_view(state, pal, PaneKind::Primary)
-            };
-
             // Right pane head: 右侧文档 + target picker + 差异/同步 + count + zoom
             let right_zoom = (state.compare_render_zoom * 100.0).round() as i32;
             let mut right_tools = vec![doc_select(state, false, pal)];
@@ -3925,11 +3919,43 @@ fn workspace(state: &mut State, pal: &Palette) -> AnyView<State> {
                 right_tools,
                 pal,
             );
-            let right_body: AnyView<State> = if let Some(d) = diff.as_ref() {
-                diff_pane(state, pal, d.right.clone(), false, dark)
-            } else {
-                pane_view(state, pal, PaneKind::Mirror)
-            };
+            let ratio = state.compare_split.clamp(MIN_SPLIT, MAX_SPLIT);
+            let lf = ratio.round() as u32;
+            let rf = 100u32.saturating_sub(lf);
+
+            if let Some(d) = diff.as_ref() {
+                // Diff mode renders aligned left/right pairs in one shared
+                // scroll view: both sides always keep the same row heights and
+                // vertical positions, and additions/deletions get a neutral
+                // placeholder on the opposite side.
+                let body = diff_pairs_view(state, pal, d.pairs.clone(), dark);
+                if state.split_axis == SplitAxis::Vertical {
+                    let header = SizedBox(None, Some(36.0)).child(
+                        row()
+                            .cross_axis(CrossAxisAlignment::Stretch)
+                            .flex(lf, container(left_head).fill(p.panel))
+                            .child(any(split_divider(state, pal)))
+                            .flex(rf, container(right_head).fill(p.panel)),
+                    );
+                    return any(column()
+                        .cross_axis(CrossAxisAlignment::Stretch)
+                        .child(any(header))
+                        .flex(1, container(body).fill(p.editor_bg)));
+                } else {
+                    let header = column()
+                        .cross_axis(CrossAxisAlignment::Stretch)
+                        .child(any(container(left_head).fill(p.panel)))
+                        .child(any(split_divider(state, pal)))
+                        .child(any(container(right_head).fill(p.panel)));
+                    return any(column()
+                        .cross_axis(CrossAxisAlignment::Stretch)
+                        .child(any(header))
+                        .flex(1, container(body).fill(p.editor_bg)));
+                }
+            }
+
+            let left_body = pane_view(state, pal, PaneKind::Primary);
+            let right_body = pane_view(state, pal, PaneKind::Mirror);
 
             let left_section = column()
                 .cross_axis(CrossAxisAlignment::Stretch)
@@ -3940,9 +3966,6 @@ fn workspace(state: &mut State, pal: &Palette) -> AnyView<State> {
                 .child(any(right_head))
                 .flex(1, container(right_body).fill(p.editor_bg));
 
-            let ratio = state.compare_split.clamp(MIN_SPLIT, MAX_SPLIT);
-            let lf = ratio.round() as u32;
-            let rf = 100u32.saturating_sub(lf);
             if state.split_axis == SplitAxis::Vertical {
                 any(row()
                     .cross_axis(CrossAxisAlignment::Stretch)
@@ -4389,83 +4412,196 @@ fn split_divider(state: &State, pal: &Palette) -> AnyView<State> {
     any(region)
 }
 
-/// One diff block: rounded translucent background plus a 3px inset stripe on
-/// the left edge (mirrors 0.47's `.diff-del` / `.diff-add` box-shadow).
-/// Painted directly instead of via `Row` + `Stretch`/`expand()`: inside the
-/// scroll column the height bound is infinite, and `Flex` collapses a
-/// stretched cross axis to zero there (the row measured 0 tall and painted
-/// outside its parent's background).
-struct DiffBlock<State: 'static> {
-    child: AnyView<State>,
+#[derive(Clone, Copy, PartialEq)]
+struct DiffCellStyle {
     bg: Color,
     bar: Option<Color>,
+    placeholder: bool,
 }
 
-struct DiffBlockWidget {
-    child: frust::authoring::ChildPod,
-    bg: Color,
-    bar: Option<Color>,
+/// One aligned diff pair row: left and right cells share a single row height
+/// (the taller side wins), additions/deletions get a neutral placeholder on
+/// the empty side, and the split gap is drawn like the pane divider. Rendering
+/// both sides inside one widget keeps every block vertically aligned even
+/// though the two columns have different widths and text wrapping.
+struct DiffPairRow<State: 'static> {
+    left: AnyView<State>,
+    right: AnyView<State>,
+    left_style: DiffCellStyle,
+    right_style: DiffCellStyle,
+    stacked: bool,
+    ratio: f64,
+    divider: Color,
 }
 
-impl<State: 'static> frust::View<State> for DiffBlock<State> {
-    type Element = DiffBlockWidget;
+struct DiffPairRowWidget {
+    left: frust::authoring::ChildPod,
+    right: frust::authoring::ChildPod,
+    left_style: DiffCellStyle,
+    right_style: DiffCellStyle,
+    stacked: bool,
+    ratio: f64,
+    divider: Color,
+    left_rect: frust::kurbo::Rect,
+    right_rect: frust::kurbo::Rect,
+    width: f64,
+    total_h: f64,
+}
 
-    fn build(&self, ctx: &mut frust::authoring::BuildCtx<'_>) -> DiffBlockWidget {
-        DiffBlockWidget {
-            child: frust::authoring::build_child(&self.child, ctx),
-            bg: self.bg,
-            bar: self.bar,
+const DIFF_GAP: f64 = 6.0;
+
+impl<State: 'static> frust::View<State> for DiffPairRow<State> {
+    type Element = DiffPairRowWidget;
+
+    fn build(&self, ctx: &mut frust::authoring::BuildCtx<'_>) -> DiffPairRowWidget {
+        DiffPairRowWidget {
+            left: frust::authoring::build_child(&self.left, ctx),
+            right: frust::authoring::build_child(&self.right, ctx),
+            left_style: self.left_style,
+            right_style: self.right_style,
+            stacked: self.stacked,
+            ratio: self.ratio,
+            divider: self.divider,
+            left_rect: frust::kurbo::Rect::ZERO,
+            right_rect: frust::kurbo::Rect::ZERO,
+            width: 0.0,
+            total_h: 0.0,
         }
     }
 
     fn rebuild(
         &self,
         prev: &Self,
-        element: &mut DiffBlockWidget,
+        element: &mut DiffPairRowWidget,
         ctx: &mut frust::authoring::BuildCtx<'_>,
     ) -> frust::authoring::ChangeFlags {
         let mut flags = frust::authoring::ChangeFlags::NONE;
-        if prev.bg != self.bg || prev.bar != self.bar {
-            element.bg = self.bg;
-            element.bar = self.bar;
+        if prev.left_style != self.left_style || prev.right_style != self.right_style {
+            element.left_style = self.left_style;
+            element.right_style = self.right_style;
             flags |= frust::authoring::ChangeFlags::PAINT;
         }
+        if prev.divider != self.divider {
+            element.divider = self.divider;
+            flags |= frust::authoring::ChangeFlags::PAINT;
+        }
+        if prev.stacked != self.stacked || (prev.ratio - self.ratio).abs() > 0.0001 {
+            element.stacked = self.stacked;
+            element.ratio = self.ratio;
+            flags |= frust::authoring::ChangeFlags::LAYOUT | frust::authoring::ChangeFlags::PAINT;
+        }
         flags
-            | frust::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
+            | frust::authoring::rebuild_child(&prev.left, &self.left, &mut element.left, ctx)
+            | frust::authoring::rebuild_child(&prev.right, &self.right, &mut element.right, ctx)
     }
 
-    fn teardown(&self, element: &mut DiffBlockWidget, ctx: &mut frust::authoring::BuildCtx<'_>) {
-        frust::authoring::teardown_child(&self.child, &mut element.child, ctx);
+    fn teardown(&self, element: &mut DiffPairRowWidget, ctx: &mut frust::authoring::BuildCtx<'_>) {
+        frust::authoring::teardown_child(&self.left, &mut element.left, ctx);
+        frust::authoring::teardown_child(&self.right, &mut element.right, ctx);
     }
 }
 
-impl frust::authoring::Widget for DiffBlockWidget {
+impl frust::authoring::Widget for DiffPairRowWidget {
     fn layout(
         &mut self,
         ctx: &mut frust::authoring::LayoutCtx,
         bc: &frust::authoring::BoxConstraints,
     ) -> frust::kurbo::Size {
-        let size = self.child.layout_child(ctx, bc);
-        self.child.set_origin(frust::kurbo::Point::ZERO);
-        bc.constrain(size)
+        let avail_w = if bc.max().width.is_finite() {
+            bc.max().width.max(0.0)
+        } else {
+            800.0
+        };
+        if !self.stacked {
+            let usable = (avail_w - DIFF_GAP).max(0.0);
+            let lw = (usable * self.ratio.clamp(0.1, 0.9)).floor();
+            let rw = (avail_w - DIFF_GAP - lw).max(0.0);
+            let lc = frust::authoring::BoxConstraints::new(
+                frust::kurbo::Size::new(lw, 0.0),
+                frust::kurbo::Size::new(lw, f64::INFINITY),
+            );
+            let rc = frust::authoring::BoxConstraints::new(
+                frust::kurbo::Size::new(rw, 0.0),
+                frust::kurbo::Size::new(rw, f64::INFINITY),
+            );
+            let ls = self.left.layout_child(ctx, &lc);
+            let rs = self.right.layout_child(ctx, &rc);
+            let h = ls.height.max(rs.height);
+            self.left_rect = frust::kurbo::Rect::new(0.0, 0.0, lw, h);
+            self.right_rect = frust::kurbo::Rect::new(lw + DIFF_GAP, 0.0, avail_w, h);
+            self.left.set_origin(frust::kurbo::Point::new(0.0, 0.0));
+            self.right
+                .set_origin(frust::kurbo::Point::new(lw + DIFF_GAP, 0.0));
+            self.width = avail_w;
+            self.total_h = h;
+            bc.constrain(frust::kurbo::Size::new(avail_w, h))
+        } else {
+            let cbc = frust::authoring::BoxConstraints::new(
+                frust::kurbo::Size::new(avail_w, 0.0),
+                frust::kurbo::Size::new(avail_w, f64::INFINITY),
+            );
+            let ls = self.left.layout_child(ctx, &cbc);
+            let rs = self.right.layout_child(ctx, &cbc);
+            let h = ls.height + DIFF_GAP + rs.height;
+            self.left_rect = frust::kurbo::Rect::new(0.0, 0.0, avail_w, ls.height);
+            self.right_rect =
+                frust::kurbo::Rect::new(0.0, ls.height + DIFF_GAP, avail_w, h);
+            self.left.set_origin(frust::kurbo::Point::new(0.0, 0.0));
+            self.right
+                .set_origin(frust::kurbo::Point::new(0.0, ls.height + DIFF_GAP));
+            self.width = avail_w;
+            self.total_h = h;
+            bc.constrain(frust::kurbo::Size::new(avail_w, h))
+        }
     }
 
-    fn paint(&mut self, ctx: &mut frust::authoring::PaintCtx, scene: &mut dyn frust::authoring::PaintScene) {
+    fn paint(
+        &mut self,
+        ctx: &mut frust::authoring::PaintCtx,
+        scene: &mut dyn frust::authoring::PaintScene,
+    ) {
         let origin = ctx.origin();
-        let size = ctx.size();
-        if self.bg != clear() {
-            scene.fill_rounded_rect(origin, size, 3.0, self.bg);
-        }
-        if let Some(bar) = self.bar {
-            scene.push_clip_rounded(origin, size, 3.0);
+        let paint_cell = |scene: &mut dyn frust::authoring::PaintScene,
+                          rect: frust::kurbo::Rect,
+                          style: DiffCellStyle| {
+            if rect.width() <= 0.0 || rect.height() <= 0.0 {
+                return;
+            }
+            let top_left = frust::kurbo::Point::new(origin.x + rect.x0, origin.y + rect.y0);
+            let size = frust::kurbo::Size::new(rect.width(), rect.height());
+            if style.placeholder {
+                scene.fill_rounded_rect(top_left, size, 3.0, style.bg);
+                return;
+            }
+            if style.bg != clear() {
+                scene.fill_rounded_rect(top_left, size, 3.0, style.bg);
+            }
+            if let Some(bar) = style.bar {
+                scene.push_clip_rounded(top_left, size, 3.0);
+                scene.fill_rect(top_left, frust::kurbo::Size::new(3.0, rect.height()), bar);
+                scene.pop_clip();
+            }
+        };
+        paint_cell(scene, self.left_rect, self.left_style);
+        paint_cell(scene, self.right_rect, self.right_style);
+        if self.stacked {
             scene.fill_rect(
-                origin,
-                frust::kurbo::Size::new(3.0, size.height),
-                bar,
+                frust::kurbo::Point::new(origin.x, origin.y + self.left_rect.height()),
+                frust::kurbo::Size::new(self.width, DIFF_GAP),
+                self.divider,
             );
-            scene.pop_clip();
+        } else {
+            scene.fill_rect(
+                frust::kurbo::Point::new(
+                    origin.x + self.left_rect.width(),
+                    origin.y,
+                ),
+                frust::kurbo::Size::new(DIFF_GAP, self.total_h),
+                self.divider,
+            );
         }
-        self.child.paint_child(ctx, scene);
+        self.left.paint_child(ctx, scene);
+        self.right.paint_child(ctx, scene);
     }
 
     fn event(
@@ -4473,33 +4609,51 @@ impl frust::authoring::Widget for DiffBlockWidget {
         ctx: &mut frust::authoring::EventCtx,
         event: &frust::authoring::InputEvent,
     ) -> frust::authoring::EventResult {
-        frust::authoring::route_event_single(&mut self.child, ctx, event)
+        let left = frust::authoring::route_event_single(&mut self.left, ctx, event);
+        match left {
+            frust::authoring::EventResult::Ignored => {
+                frust::authoring::route_event_single(&mut self.right, ctx, event)
+            }
+            other => other,
+        }
     }
 
     fn semantics(&self, ctx: &mut frust::authoring::SemanticsCtx) {
-        self.child.semantics_child(ctx);
+        self.left.semantics_child(ctx);
+        self.right.semantics_child(ctx);
     }
 
     fn hit_test_self(&self) -> bool {
         false
     }
 
-    frust::authoring::visit_children!(child);
+    frust::authoring::visit_children!(left, right);
 }
 
-fn diff_row(
-    content: String,
+fn diff_cell_style(
     changed: bool,
     add: bool,
+    placeholder: bool,
     dark: bool,
     pal: &Palette,
-) -> AnyView<State> {
-    let p = *pal;
+) -> DiffCellStyle {
+    if placeholder {
+        return DiffCellStyle {
+            bg: pal.code_bg,
+            bar: None,
+            placeholder: true,
+        };
+    }
+    if !changed {
+        return DiffCellStyle {
+            bg: clear(),
+            bar: None,
+            placeholder: false,
+        };
+    }
     // CSS-style straight (unpremultiplied) RGBA, exactly as 0.47's styles.css
     // declares them; Frust premultiplies internally.
-    let (bg, bar) = if !changed {
-        (clear(), None)
-    } else if dark {
+    let (bg, bar) = if dark {
         if add {
             (
                 Color::from_rgba8(74, 222, 128, 36),
@@ -4522,30 +4676,40 @@ fn diff_row(
             Some(Color::from_rgba8(220, 38, 38, 184)),
         )
     };
-    let body = Padding(
-        inset(12.0, 6.0, 12.0, 6.0),
-        text(content).size(12.5).color(p.text),
-    );
-    any(DiffBlock::<State> {
-        child: any(body),
+    DiffCellStyle {
         bg,
         bar,
-    })
+        placeholder: false,
+    }
 }
 
-/// Read-only block list for the compare view's 差异 mode: removed blocks in
-/// red on the left, added blocks in green on the right; the two lists scroll
-/// together while 同步 is on.
-fn diff_pane(
+fn diff_cell_child(text_value: Option<String>, pal: &Palette) -> AnyView<State> {
+    match text_value {
+        Some(content) => any(Padding(
+            inset(12.0, 6.0, 12.0, 6.0),
+            text(content).size(12.5).color(pal.text),
+        )),
+        None => any(
+            SizedBox(None, Some(0.0))
+                .child(any(colored_box::<State>().fill(clear()))),
+        ),
+    }
+}
+
+/// Aligned read-only block grid for the compare view's 差异 mode. Every pair
+/// of blocks shares a row, additions/removals show a neutral placeholder on
+/// the opposite side and a single scroll view keeps both columns in lockstep.
+fn diff_pairs_view(
     state: &mut State,
     pal: &Palette,
-    rows: Vec<crate::diff::DiffRow>,
-    left: bool,
+    pairs: Vec<crate::diff::DiffPair>,
     dark: bool,
 ) -> AnyView<State> {
     let p = *pal;
+    let stacked = state.split_axis == SplitAxis::Horizontal;
+    let ratio = (state.compare_split.clamp(MIN_SPLIT, MAX_SPLIT) / 100.0) as f64;
     let mut col = column().cross_axis(CrossAxisAlignment::Stretch).gap(2.0);
-    if rows.is_empty() {
+    if pairs.is_empty() {
         let empty = if state.lang.is_en() {
             "(empty document)"
         } else {
@@ -4556,42 +4720,33 @@ fn diff_pane(
             text(empty.to_string()).size(12.5).color(p.muted),
         )));
     }
-    for row in rows {
-        col = col.child(any(diff_row(row.text, row.changed, !left, dark, &p)));
+    for pair in pairs {
+        let left_style = match pair.left.as_ref() {
+            Some(row) => diff_cell_style(row.changed, false, false, dark, &p),
+            None => diff_cell_style(true, false, true, dark, &p),
+        };
+        let right_style = match pair.right.as_ref() {
+            Some(row) => diff_cell_style(row.changed, true, false, dark, &p),
+            None => diff_cell_style(true, true, true, dark, &p),
+        };
+        let left_child = diff_cell_child(pair.left.map(|r| r.text), &p);
+        let right_child = diff_cell_child(pair.right.map(|r| r.text), &p);
+        col = col.child(any(DiffPairRow::<State> {
+            left: left_child,
+            right: right_child,
+            left_style,
+            right_style,
+            stacked,
+            ratio,
+            divider: p.border,
+        }));
     }
     let sheet = container(
         container(Padding(inset(10.0, 10.0, 10.0, 10.0), col)).fill(p.paper),
     )
     .fill(p.paper);
-    let ctrl = if left {
-        state.diff_left.clone()
-    } else {
-        state.diff_right.clone()
-    };
-    let sync = move |s: &mut State, info: frust::ScrollInfo| {
-        if !(s.sync_scroll && s.view_mode == DocMode::Compare && s.diff_mode) {
-            return;
-        }
-        if info.max_offset <= 0.5 {
-            return;
-        }
-        let target = if left {
-            s.diff_right.clone()
-        } else {
-            s.diff_left.clone()
-        };
-        let target_max = target.max_offset();
-        if target_max <= 0.5 {
-            return;
-        }
-        let want = (info.offset / info.max_offset).clamp(0.0, 1.0) * target_max;
-        if (target.offset() - want).abs() > 1.0 {
-            target.jump_to(want);
-        }
-    };
     let sv: frust::ScrollView<State> = scroll_view(container(sheet).fill(p.editor_bg))
-        .controller(ctrl)
-        .on_scroll(sync);
+        .controller(state.diff_left.clone());
     any(sv)
 }
 
@@ -6024,6 +6179,7 @@ fn dialog_layer(state: &State, pal: &Palette, dialog: Dialog) -> AnyView<State> 
             dialog_panel(state.tr("退出"), 420.0, pal, body, buttons)
         }
         Dialog::PrintPreview => print_preview(state, pal),
+        Dialog::PrintSettings => print_settings_dialog(state, pal),
         Dialog::FindBar => dialog_panel("".into(), 300.0, pal, vec![], vec![]),
     }
 }
@@ -6135,6 +6291,155 @@ fn page_setup_dialog(state: &State, pal: &Palette) -> AnyView<State> {
         }),
     ];
     dialog_panel(t(lang, "页面设置").to_string(), 640.0, pal, body, buttons)
+}
+
+fn print_settings_dialog(state: &State, pal: &Palette) -> AnyView<State> {
+    let lang = state.lang;
+    let p = *pal;
+    let hover = state.hover.clone();
+
+    let doc_title = state.doc().title(lang);
+    let info = format!(
+        "{}：{} · {} {} {} · {}：{}",
+        t(lang, "文档"),
+        doc_title,
+        t(lang, "共"),
+        state.print_page_count.max(1),
+        t(lang, "页"),
+        t(lang, "纸张"),
+        state.page.label(lang)
+    );
+
+    let mut plist: Vec<AnyView<State>> = Vec::new();
+    if state.printers.is_empty() {
+        plist.push(dialog_text(
+            t(lang, "未找到打印机，请先在系统中安装打印机").to_string(),
+            12.0,
+            p.muted,
+        ));
+    } else {
+        for (i, name) in state.printers.iter().enumerate() {
+            let active = state.print_printer == *name;
+            let is_default = !state.print_default.is_empty() && state.print_default == *name;
+            let key = format!("printer-row-{i}");
+            let hov = is_hover(&hover, &key);
+            let bg = if active {
+                p.accent_weak
+            } else if hov {
+                p.hover
+            } else {
+                p.panel
+            };
+            let fg = if active { p.accent } else { p.text };
+            let mut r = row()
+                .cross_axis(CrossAxisAlignment::Center)
+                .gap(8.0)
+                .child(any(
+                    text(if active { "●" } else { "○" })
+                        .size(11.0)
+                        .color(fg),
+                ))
+                .child(any(text(name.clone()).size(12.0).color(fg)));
+            if is_default {
+                r = r.child(any(
+                    text(format!("（{}）", t(lang, "默认")))
+                        .size(10.5)
+                        .color(p.muted),
+                ));
+            }
+            let item_name = name.clone();
+            let body = container(
+                GestureDetector(Padding(inset(10.0, 5.0, 10.0, 5.0), r)).on_tap(move |s: &mut State| {
+                    s.print_printer = item_name.clone();
+                    s.print_error.clear();
+                }),
+            )
+            .fill(bg)
+            .radius(4.0)
+            .border(if active { p.accent } else { p.border }, 1.0);
+            plist.push(hover_wrap(any(body), key));
+        }
+    }
+    let list_box = container(Padding(
+        inset(6.0, 6.0, 6.0, 6.0),
+        column()
+            .cross_axis(CrossAxisAlignment::Stretch)
+            .gap(4.0)
+            .children(plist),
+    ))
+    .fill(p.panel)
+    .radius(6.0)
+    .border(p.border, 1.0);
+
+    let options = row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .gap(20.0)
+        .child(any(labeled_input(
+            t(lang, "份数").to_string(),
+            state.print_copies.clone(),
+            "1".to_string(),
+            64.0,
+            pal,
+            |s: &mut State, v: String| {
+                s.print_copies = v;
+                s.print_error.clear();
+            },
+        )))
+        .child(any(labeled_input(
+            t(lang, "页码范围").to_string(),
+            state.print_range.clone(),
+            t(lang, "全部（如 1-3,5）").to_string(),
+            170.0,
+            pal,
+            |s: &mut State, v: String| {
+                s.print_range = v;
+                s.print_error.clear();
+            },
+        )));
+
+    let mut body: Vec<AnyView<State>> = vec![
+        any(dialog_text(info, 12.0, p.muted)),
+        any(dialog_text(t(lang, "打印机").to_string(), 12.0, p.muted)),
+        any(list_box),
+        any(options),
+    ];
+    if !state.print_error.is_empty() {
+        body.push(any(dialog_text(state.print_error.clone(), 12.0, p.dirty)));
+    }
+    body.push(any(dialog_text(
+        t(lang, "打印将使用当前页面设置，可在页面设置中调整纸张与页边距。").to_string(),
+        11.0,
+        p.muted,
+    )));
+
+    let buttons = vec![
+        dialog_button(
+            t(lang, "刷新").to_string(),
+            "pr-refresh".into(),
+            false,
+            &hover,
+            pal,
+            |s: &mut State| s.refresh_print_dialog(),
+        ),
+        dialog_button(
+            t(lang, "取消").to_string(),
+            "pr-cancel".into(),
+            false,
+            &hover,
+            pal,
+            |s: &mut State| s.cancel_print_settings(),
+        ),
+        dialog_button(
+            t(lang, "打印").to_string(),
+            "pr-print".into(),
+            true,
+            &hover,
+            pal,
+            |s: &mut State| s.confirm_print(),
+        ),
+    ];
+
+    dialog_panel(t(lang, "打印设置").to_string(), 680.0, pal, body, buttons)
 }
 
 fn print_preview(state: &State, pal: &Palette) -> AnyView<State> {
