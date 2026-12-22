@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use frust::Component;
 
 use crate::i18n::{Lang, detect_lang, t};
-use crate::model::{Dialog, Doc, DocMode, PageSetup, PasteMode, Popup, Tab};
+use crate::model::{Dialog, Doc, DocMode, PageSetup, PasteMode, Popup, PrintRangeMode, Tab};
 use crate::theme::Appearance;
 
 /// Divider ratio limits (percent of the workspace given to the primary pane),
@@ -50,7 +50,7 @@ pub enum CompareSide {
     Render,
 }
 
-pub const APP_VERSION: &str = "0.49.0-i";
+pub const APP_VERSION: &str = "0.49.0-j";
 
 pub const SAMPLE_DOC: &str = r#"
 # 欢迎使用小文 Doc Lite
@@ -267,6 +267,26 @@ pub struct State {
     pub print_error: String,
     pub print_page_count: usize,
     pub print_from_preview: bool,
+    pub print_range_mode: PrintRangeMode,
+    pub print_custom_range: String,
+    pub print_current_page: usize,
+    pub print_status: String,
+    pub print_driver: String,
+    pub print_port: String,
+    pub print_location: String,
+    pub print_comment: String,
+    pub print_paper_sources: Vec<(String, u16)>,
+    pub print_paper_source: usize,
+    pub print_mirror: bool,
+    pub print_to_file: bool,
+    pub print_duplex: bool,
+    pub print_duplex_capable: bool,
+    pub print_collate: bool,
+    pub print_order: u8,
+    pub print_per_sheet: usize,
+    pub print_separator: bool,
+    pub print_fit_to_page: bool,
+    pub print_print_what: u8,
     pub margin_fields: [String; 4],
     pub paste_mode: crate::model::PasteMode,
     /// The caret was inside a table during the previous frame (drives the
@@ -1290,11 +1310,71 @@ impl State {
 
     pub fn open_print_settings(&mut self) {
         self.print_from_preview = matches!(self.dialog, Some(Dialog::PrintPreview));
+        self.print_range_mode = PrintRangeMode::All;
         self.refresh_printers();
+        self.load_printer_details();
         self.recalc_print_pages();
+        self.print_current_page = self.estimate_current_page();
         self.print_error.clear();
         self.dialog = Some(Dialog::PrintSettings);
         self.popup = Popup::None;
+    }
+
+    pub fn estimate_current_page(&self) -> usize {
+        let count = self.print_page_count.max(1);
+        let doc = self.doc();
+        let zoom = doc.editor.zoom.max(0.1) as f32;
+        let page_h = self.page.metrics().height_px * zoom;
+        if page_h <= 1.0 {
+            return 1;
+        }
+        let gap = 18.0 * zoom;
+        let stride = (page_h + gap).max(1.0);
+        let page = ((doc.editor.scroll_y / stride).floor() as isize + 1)
+            .clamp(1, count as isize);
+        page as usize
+    }
+
+    pub fn load_printer_details(&mut self) {
+        let details = crate::print::printer_details(self.print_printer.trim());
+        self.print_status = if self.print_printer.trim().is_empty() {
+            "—".to_string()
+        } else {
+            details.status
+        };
+        self.print_driver = details.driver;
+        self.print_port = details.port;
+        self.print_location = if details.location.trim().is_empty() {
+            self.print_port.clone()
+        } else {
+            details.location
+        };
+        self.print_comment = details.comment;
+        self.print_paper_sources = details.paper_sources;
+        self.print_duplex_capable = details.duplex_capable;
+        if self.print_paper_source > self.print_paper_sources.len() {
+            self.print_paper_source = 0;
+        }
+        if !self.print_duplex_capable {
+            self.print_duplex = false;
+        }
+    }
+
+    pub fn select_print_printer(&mut self, name: String) {
+        self.print_printer = name;
+        self.print_error.clear();
+        self.popup = Popup::None;
+        self.load_printer_details();
+    }
+
+    pub fn open_printer_properties(&mut self) {
+        let printer = self.print_printer.trim().to_string();
+        if printer.is_empty() {
+            return;
+        }
+        crate::print::show_printer_properties(&printer);
+        self.load_printer_details();
+        self.print_error.clear();
     }
 
     pub fn refresh_printers(&mut self) {
@@ -1329,7 +1409,9 @@ impl State {
 
     pub fn refresh_print_dialog(&mut self) {
         self.refresh_printers();
+        self.load_printer_details();
         self.recalc_print_pages();
+        self.print_current_page = self.estimate_current_page();
         self.print_error.clear();
     }
 
@@ -1356,21 +1438,73 @@ impl State {
                 return;
             }
         };
-        let parsed = crate::markdown::parse(&self.doc().markdown());
+        let mut range = match self.print_range_mode {
+            PrintRangeMode::All | PrintRangeMode::Selection => String::new(),
+            PrintRangeMode::Current => self.estimate_current_page().to_string(),
+            PrintRangeMode::Pages => self.print_range.trim().to_string(),
+            PrintRangeMode::Custom => self.print_custom_range.trim().to_string(),
+        };
+        if matches!(self.print_range_mode, PrintRangeMode::Pages | PrintRangeMode::Custom)
+            && range.is_empty()
+        {
+            self.print_error = self.tr("请输入页码范围，例如 1,3,5-12");
+            return;
+        }
+        let parsed_pages = crate::markdown::parse(&self.doc().markdown());
+        let total_pages = self.print_page_count.max(1);
+        if let Err(err) = crate::print::parse_page_range(&range, total_pages) {
+            self.print_error = err;
+            return;
+        }
+        let _ = &mut range;
         let title = self.doc().title(self.lang);
-        let out = std::env::var("DOCLITE_PRINT_OUT")
+        let env_out = std::env::var("DOCLITE_PRINT_OUT")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
-        match crate::print::print_document(
-            &parsed,
-            &title,
-            &self.page,
-            &printer,
-            copies,
-            self.print_range.trim(),
-            out.as_deref(),
-        ) {
+        let output_path = if let Some(p) = env_out {
+            Some(p)
+        } else if self.print_to_file {
+            let stem = self
+                .doc()
+                .path
+                .as_deref()
+                .and_then(|p| p.file_stem())
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "doclite".to_string());
+            let picked = rfd::FileDialog::new()
+                .set_title(self.tr("打印到文件"))
+                .add_filter("打印文件", &["prn", "pdf"])
+                .set_file_name(format!("{stem}.prn"))
+                .save_file();
+            match picked {
+                Some(p) => Some(p),
+                None => return,
+            }
+        } else {
+            None
+        };
+        let paper_source = if self.print_paper_source == 0 {
+            0
+        } else {
+            self.print_paper_sources
+                .get(self.print_paper_source - 1)
+                .map(|(_, id)| *id)
+                .unwrap_or(0)
+        };
+        let mut opts = crate::print::PrintOptions::new(range.trim());
+        opts.copies = copies;
+        opts.collate = self.print_collate;
+        opts.pages_per_sheet = self.print_per_sheet;
+        opts.page_order = self.print_order;
+        opts.separator = self.print_separator;
+        opts.mirror = self.print_mirror;
+        opts.duplex = self.print_duplex;
+        opts.paper_source = paper_source;
+        opts.odd_even = self.print_print_what;
+        opts.fit_to_page = self.print_fit_to_page;
+        opts.output_path = output_path.as_deref();
+        match crate::print::print_document_with(&parsed_pages, &title, &self.page, &printer, &opts) {
             Ok(count) => {
                 self.print_error.clear();
                 self.dialog = None;
@@ -1843,6 +1977,26 @@ impl Component for DocLite {
             print_error: String::new(),
             print_page_count: 0,
             print_from_preview: false,
+            print_range_mode: PrintRangeMode::All,
+            print_custom_range: String::new(),
+            print_current_page: 1,
+            print_status: String::new(),
+            print_driver: String::new(),
+            print_port: String::new(),
+            print_location: String::new(),
+            print_comment: String::new(),
+            print_paper_sources: Vec::new(),
+            print_paper_source: 0,
+            print_mirror: false,
+            print_to_file: false,
+            print_duplex: false,
+            print_duplex_capable: false,
+            print_collate: true,
+            print_order: 0,
+            print_per_sheet: 1,
+            print_separator: false,
+            print_fit_to_page: false,
+            print_print_what: 0,
             margin_fields: [
                 fmt_mm(25.4),
                 fmt_mm(25.4),

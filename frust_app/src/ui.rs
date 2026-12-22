@@ -20,7 +20,9 @@ use crate::app::{
 };
 use crate::i18n::{Lang, t};
 use crate::icons;
-use crate::model::{Dialog, DocMode, FormulaDialog, MermaidDialog, PasteMode, Popup, Tab};
+use crate::model::{
+    Dialog, DocMode, FormulaDialog, MermaidDialog, PasteMode, Popup, PrintRangeMode, Tab,
+};
 use crate::theme::{self, Appearance, Palette};
 
 type FontWeight = frust::authoring::text::FontWeight;
@@ -6293,153 +6295,1163 @@ fn page_setup_dialog(state: &State, pal: &Palette) -> AnyView<State> {
     dialog_panel(t(lang, "页面设置").to_string(), 640.0, pal, body, buttons)
 }
 
+fn print_check_visual(checked: bool, enabled: bool, pal: &Palette) -> AnyView<State> {
+    let p = *pal;
+    let bg = if checked {
+        if enabled { p.accent } else { p.muted }
+    } else {
+        p.panel
+    };
+    let border = if checked {
+        bg
+    } else if enabled {
+        p.muted
+    } else {
+        p.border
+    };
+    let mut inside: AnyView<State> = any(SizedBox(Some(0.0), Some(0.0)));
+    if checked {
+        inside = any(
+            frust::icon(icons::CHECK)
+                .size(10.0)
+                .stroke_width(2.2)
+                .color(if enabled { p.accent_fg } else { p.panel }),
+        );
+    }
+    any(
+        SizedBox(Some(15.0), Some(15.0)).child(
+            container(Align(Alignment::CENTER, inside))
+                .fill(bg)
+                .radius(2.0)
+                .border(border, 1.0),
+        ),
+    )
+}
+
+fn print_radio_visual(selected: bool, enabled: bool, hovered: bool, pal: &Palette) -> AnyView<State> {
+    let p = *pal;
+    let ring = if selected {
+        if enabled { p.accent } else { p.muted }
+    } else if hovered && enabled {
+        p.accent
+    } else if enabled {
+        p.muted
+    } else {
+        p.border
+    };
+    let dot_color = if enabled { p.accent } else { p.muted };
+    let mut inside: AnyView<State> = any(SizedBox(Some(0.0), Some(0.0)));
+    if selected {
+        inside = any(
+            container(SizedBox(Some(5.0), Some(5.0)))
+                .fill(dot_color)
+                .radius(2.5),
+        );
+    }
+    any(
+        SizedBox(Some(15.0), Some(15.0)).child(
+            container(Align(Alignment::CENTER, inside))
+                .fill(p.panel)
+                .radius(7.5)
+                .border(ring, 1.2),
+        ),
+    )
+}
+
+fn print_radio_dot(
+    selected: bool,
+    enabled: bool,
+    key: String,
+    hover: &Option<String>,
+    pal: &Palette,
+    on_tap: impl Fn(&mut State) + 'static,
+) -> AnyView<State> {
+    let hov = is_hover(hover, &key) && enabled;
+    let dot = print_radio_visual(selected, enabled, hov, pal);
+    let g = GestureDetector(dot).on_tap(move |s: &mut State| {
+        if enabled {
+            on_tap(s);
+        }
+    });
+    hover_wrap(any(g), key)
+}
+
+fn print_radio_row(
+    label: &str,
+    selected: bool,
+    enabled: bool,
+    key: String,
+    hover: &Option<String>,
+    pal: &Palette,
+    on_tap: impl Fn(&mut State) + 'static,
+) -> AnyView<State> {
+    let p = *pal;
+    let hov = is_hover(hover, &key) && enabled;
+    let dot = print_radio_visual(selected, enabled, hov, pal);
+    let fg = if enabled { p.text } else { p.muted };
+    let content = row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .gap(6.0)
+        .child(dot)
+        .child(any(text(label.to_string()).size(12.5).color(fg)));
+    let g = GestureDetector(content).on_tap(move |s: &mut State| {
+        if enabled {
+            on_tap(s);
+        }
+    });
+    hover_wrap(any(g), key)
+}
+
+fn print_check_row(
+    label: &str,
+    checked: bool,
+    enabled: bool,
+    key: String,
+    _hover: &Option<String>,
+    pal: &Palette,
+    on_tap: impl Fn(&mut State) + 'static,
+) -> AnyView<State> {
+    let p = *pal;
+    let boxv = print_check_visual(checked, enabled, pal);
+    let fg = if enabled { p.text } else { p.muted };
+    let content = row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .gap(6.0)
+        .child(boxv)
+        .child(any(text(label.to_string()).size(12.5).color(fg)));
+    let g = GestureDetector(content).on_tap(move |s: &mut State| {
+        if enabled {
+            on_tap(s);
+        }
+    });
+    hover_wrap(any(g), key)
+}
+
+fn print_small_button(
+    label: &str,
+    width: f64,
+    key: String,
+    hover: &Option<String>,
+    pal: &Palette,
+    on_tap: impl Fn(&mut State) + 'static,
+) -> AnyView<State> {
+    let p = *pal;
+    let hov = is_hover(hover, &key);
+    let bg = if hov { p.hover } else { p.panel };
+    let body = SizedBox(Some(width), Some(26.0)).child(
+        container(Align(
+            Alignment::CENTER,
+            text(label.to_string()).size(12.0).color(p.text),
+        ))
+        .fill(bg)
+        .radius(4.0)
+        .border(p.border, 1.0),
+    );
+    let g = GestureDetector(body).on_tap(on_tap);
+    hover_wrap(any(g), key)
+}
+
+fn print_primary_button(
+    label: &str,
+    width: f64,
+    key: String,
+    hover: &Option<String>,
+    pal: &Palette,
+    on_tap: impl Fn(&mut State) + 'static,
+) -> AnyView<State> {
+    let p = *pal;
+    let hov = is_hover(hover, &key);
+    let bg = if hov {
+        p.accent
+    } else {
+        p.accent
+    };
+    let body = SizedBox(Some(width), Some(26.0)).child(
+        container(Align(
+            Alignment::CENTER,
+            text(label.to_string()).size(12.0).color(p.accent_fg),
+        ))
+        .fill(bg)
+        .radius(4.0)
+        .border(p.accent, 1.0),
+    );
+    let g = GestureDetector(body).on_tap(on_tap);
+    hover_wrap(any(g), key)
+}
+
+fn print_combo(
+    value: String,
+    width: f64,
+    key: String,
+    open: bool,
+    popup: Popup,
+    hover: &Option<String>,
+    pal: &Palette,
+    menu: Option<AnyView<State>>,
+) -> AnyView<State> {
+    let p = *pal;
+    let hov = is_hover(hover, &key);
+    let bg = if hov { p.hover } else { p.panel };
+    let border = if open || hov { p.accent } else { p.border };
+    let inner = SizedBox(Some(width), Some(26.0)).child(Padding(
+        inset(8.0, 0.0, 6.0, 0.0),
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(4.0)
+            .child(any(text(value).size(12.5).color(p.text)))
+            .flex(1, filler(clear()))
+            .child(any(
+                frust::icon(icons::CHEVRON_DOWN)
+                    .size(11.0)
+                    .stroke_width(2.0)
+                    .color(p.muted),
+            )),
+    ));
+    let pbtn = popup.clone();
+    let pclose = popup.clone();
+    let btn = container(
+        GestureDetector(inner).on_tap(move |s: &mut State| {
+            s.popup = if s.popup == pbtn {
+                Popup::None
+            } else {
+                pbtn.clone()
+            };
+        }),
+    )
+    .fill(bg)
+    .radius(3.0)
+    .border(border, 1.0);
+    // Closed combos must not mount an interactive portal: a portal with an
+    // outside-tap handler consumes every tap outside its surface even when no
+    // menu is open, which would swallow input for the rest of the dialog.
+    if !open {
+        return hover_wrap(any(btn), key);
+    }
+    let portal = overlay_portal(btn)
+        .overlay(menu)
+        .placement(OverlayPlacement::on(OverlaySide::Bottom))
+        .on_outside_tap(move |s: &mut State| {
+            if s.popup == pclose {
+                s.popup = Popup::None;
+            }
+        })
+        .on_escape(|s: &mut State| s.popup = Popup::None);
+    hover_wrap(any(portal), key)
+}
+
+fn print_combo_item(
+    label: String,
+    width: f64,
+    selected: bool,
+    key: String,
+    hover: &Option<String>,
+    pal: &Palette,
+    on_press: impl Fn(&mut State) + 'static,
+) -> AnyView<State> {
+    let p = *pal;
+    let hov = is_hover(hover, &key);
+    let bg = if hov { p.hover } else { p.panel };
+    let fg = if selected { p.accent } else { p.text };
+    let mut content = row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .gap(6.0)
+        .child(any(text(label).size(12.0).color(fg)))
+        .flex(1, filler(clear()));
+    if selected {
+        content = content.child(any(
+            frust::icon(icons::CHECK)
+                .size(11.0)
+                .stroke_width(2.0)
+                .color(p.accent),
+        ));
+    }
+    let view = SizedBox(Some(width), Some(24.0)).child(
+        GestureDetector(
+            container(Padding(inset(6.0, 0.0, 6.0, 0.0), Align(Alignment::new(-1.0, 0.0), content)))
+                .fill(bg)
+                .radius(3.0),
+        )
+        .on_tap(move |s: &mut State| {
+            s.popup = Popup::None;
+            on_press(s);
+        }),
+    );
+    hover_wrap(any(view), key)
+}
+
+fn print_text_field(
+    value: String,
+    placeholder: &str,
+    width: f64,
+    pal: &Palette,
+    on_change: impl Fn(&mut State, String) + 'static,
+) -> AnyView<State> {
+    let style = frust::authoring::text::TextStyle::new(12.5, pal.text);
+    any(SizedBox(Some(width), Some(26.0)).child(
+        text_input(value, on_change)
+            .placeholder(placeholder.to_string())
+            .placeholder_color(pal.muted)
+            .text_style(style)
+            .padding(8.0, 4.0)
+            .corner_radius(3.0)
+            .border_width(1.0),
+    ))
+}
+
+fn collate_illustration(pal: &Palette) -> AnyView<State> {
+    let p = *pal;
+    let group = |nums: [usize; 3]| -> AnyView<State> {
+        let mut boxes: Vec<AnyView<State>> = Vec::new();
+        for (i, n) in nums.into_iter().enumerate() {
+            let h = 20.0 + i as f64 * 3.0;
+            boxes.push(any(
+                SizedBox(Some(12.0), Some(h)).child(
+                    container(Align(
+                        Alignment::CENTER,
+                        text(n.to_string()).size(7.5).color(p.muted),
+                    ))
+                    .fill(p.panel)
+                    .radius(1.5)
+                    .border(p.muted, 0.8),
+                ),
+            ));
+        }
+        any(row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(1.0)
+            .children(boxes))
+    };
+    let content = row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .gap(14.0)
+        .child(group([1, 2, 3]))
+        .child(group([1, 2, 3]));
+    any(SizedBox(Some(88.0), Some(28.0)).child(Align(Alignment::CENTER, content)))
+}
+
+fn nup_diagram(pal: &Palette) -> AnyView<State> {
+    let p = *pal;
+    let mut rows: Vec<AnyView<State>> = Vec::new();
+    let mut n = 1usize;
+    for _r in 0..3 {
+        let mut cells: Vec<AnyView<State>> = Vec::new();
+        for _c in 0..2 {
+            cells.push(any(
+                SizedBox(Some(18.0), Some(16.0)).child(
+                    container(Align(
+                        Alignment::CENTER,
+                        text(n.to_string()).size(8.0).color(p.muted),
+                    ))
+                    .fill(p.panel)
+                    .radius(1.5)
+                    .border(p.muted, 0.8),
+                ),
+            ));
+            n += 1;
+        }
+        rows.push(any(row().gap(2.0).children(cells)));
+    }
+    any(column().gap(2.0).children(rows))
+}
+
 fn print_settings_dialog(state: &State, pal: &Palette) -> AnyView<State> {
     let lang = state.lang;
     let p = *pal;
     let hover = state.hover.clone();
 
-    let doc_title = state.doc().title(lang);
-    let info = format!(
-        "{}：{} · {} {} {} · {}：{}",
-        t(lang, "文档"),
-        doc_title,
-        t(lang, "共"),
-        state.print_page_count.max(1),
-        t(lang, "页"),
-        t(lang, "纸张"),
-        state.page.label(lang)
+    let width = 620.0;
+    let inner_w = 588.0;
+
+    // --- Title bar ---------------------------------------------------------
+    let close_hover = is_hover(&hover, "pr-close-x");
+    let close_bg = if close_hover { p.close_hover } else { clear() };
+    let close_fg = if close_hover { p.accent_fg } else { p.text };
+    let close_btn = SizedBox(Some(30.0), Some(28.0)).child(
+        container(Align(
+            Alignment::CENTER,
+            frust::icon(icons::X)
+                .size(11.5)
+                .stroke_width(1.8)
+                .color(close_fg),
+        ))
+        .fill(close_bg)
+        .radius(3.0),
+    );
+    let close_x = GestureDetector(close_btn).on_tap(|s: &mut State| s.cancel_print_settings());
+    let close_x = hover_wrap(any(close_x), "pr-close-x".into());
+    let title_bar = SizedBox(Some(width), Some(32.0)).child(
+        container(Padding(
+            inset(14.0, 0.0, 8.0, 0.0),
+            row()
+                .cross_axis(CrossAxisAlignment::Center)
+                .child(any(
+                    text(t(lang, "打印").to_string())
+                        .size(12.5)
+                        .color(p.text),
+                ))
+                .flex(1, filler(clear()))
+                .child(close_x),
+        ))
+        .fill(p.bg),
     );
 
-    let mut plist: Vec<AnyView<State>> = Vec::new();
-    if state.printers.is_empty() {
-        plist.push(dialog_text(
-            t(lang, "未找到打印机，请先在系统中安装打印机").to_string(),
-            12.0,
-            p.muted,
-        ));
+    // --- Printer section ---------------------------------------------------
+    let printer_value = if state.print_printer.trim().is_empty() {
+        t(lang, "未找到打印机").to_string()
     } else {
-        for (i, name) in state.printers.iter().enumerate() {
-            let active = state.print_printer == *name;
-            let is_default = !state.print_default.is_empty() && state.print_default == *name;
-            let key = format!("printer-row-{i}");
-            let hov = is_hover(&hover, &key);
-            let bg = if active {
-                p.accent_weak
-            } else if hov {
-                p.hover
-            } else {
-                p.panel
-            };
-            let fg = if active { p.accent } else { p.text };
-            let mut r = row()
-                .cross_axis(CrossAxisAlignment::Center)
-                .gap(8.0)
-                .child(any(
-                    text(if active { "●" } else { "○" })
-                        .size(11.0)
-                        .color(fg),
-                ))
-                .child(any(text(name.clone()).size(12.0).color(fg)));
-            if is_default {
-                r = r.child(any(
-                    text(format!("（{}）", t(lang, "默认")))
-                        .size(10.5)
+        state.print_printer.clone()
+    };
+    let printer_open = state.popup == Popup::PrintPrinter;
+    let printer_menu: Option<AnyView<State>> = if printer_open {
+        let mut items: Vec<AnyView<State>> = Vec::new();
+        if state.printers.is_empty() {
+            items.push(any(SizedBox(Some(392.0), Some(24.0)).child(Align(
+                Alignment::new(-1.0, 0.0),
+                Padding(
+                    inset(6.0, 0.0, 6.0, 0.0),
+                    text(t(lang, "未找到打印机").to_string())
+                        .size(12.0)
                         .color(p.muted),
-                ));
-            }
-            let item_name = name.clone();
-            let body = container(
-                GestureDetector(Padding(inset(10.0, 5.0, 10.0, 5.0), r)).on_tap(move |s: &mut State| {
-                    s.print_printer = item_name.clone();
+                ),
+            ))));
+        }
+        for (i, name) in state.printers.iter().enumerate() {
+            let nm = name.clone();
+            items.push(print_combo_item(
+                name.clone(),
+                392.0,
+                state.print_printer == *name,
+                format!("pr-printer-{i}"),
+                &hover,
+                pal,
+                move |s| s.select_print_printer(nm.clone()),
+            ));
+        }
+        Some(menu_panel(items, pal, 402.0))
+    } else {
+        None
+    };
+    let printer_combo = print_combo(
+        printer_value,
+        402.0,
+        "pr-printer".into(),
+        printer_open,
+        Popup::PrintPrinter,
+        &hover,
+        pal,
+        printer_menu,
+    );
+
+    let props_btn = print_small_button(
+        "属性(P)...",
+        102.0,
+        "pr-props".into(),
+        &hover,
+        pal,
+        |s: &mut State| s.open_printer_properties(),
+    );
+
+    let name_row = SizedBox(Some(inner_w), Some(26.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(0.0)
+            .child(any(
+                SizedBox(Some(76.0), Some(25.0)).child(Align(
+                    Alignment::new(-1.0, 0.0),
+                    text("名称(M)".to_string()).size(12.5).color(p.text),
+                )),
+            ))
+            .child(printer_combo)
+            .flex(1, filler(clear()))
+            .child(props_btn),
+    );
+
+    let info_line = |label: &str, value: String| -> AnyView<State> {
+        any(SizedBox(Some(25.0), Some(25.0)).child(
+            row()
+                .cross_axis(CrossAxisAlignment::Center)
+                .child(any(
+                    SizedBox(Some(76.0), Some(25.0)).child(Align(
+                        Alignment::new(-1.0, 0.0),
+                        text(label.to_string()).size(12.5).color(p.text),
+                    )),
+                ))
+                .child(any(
+                    SizedBox(Some(370.0), Some(25.0)).child(Align(
+                        Alignment::new(-1.0, 0.0),
+                        text(value).size(12.5).color(p.text),
+                    )),
+                )),
+        ))
+    };
+    let info_col = column()
+        .cross_axis(CrossAxisAlignment::Start)
+        .child(info_line("状态:", state.print_status.clone()))
+        .child(info_line("类型:", state.print_driver.clone()))
+        .child(info_line("位置:", state.print_location.clone()))
+        .child(info_line("备注:", state.print_comment.clone()));
+
+    let checks_col = column()
+        .cross_axis(CrossAxisAlignment::Start)
+        .child(print_check_row(
+            "反片打印(I)",
+            state.print_mirror,
+            true,
+            "pr-mirror".into(),
+            &hover,
+            pal,
+            |s| s.print_mirror = !s.print_mirror,
+        ))
+        .child(print_check_row(
+            "打印到文件(L)",
+            state.print_to_file,
+            true,
+            "pr-tofile".into(),
+            &hover,
+            pal,
+            |s| s.print_to_file = !s.print_to_file,
+        ))
+        .child(print_check_row(
+            "双面打印(X)",
+            state.print_duplex,
+            true,
+            "pr-duplex".into(),
+            &hover,
+            pal,
+            |s| s.print_duplex = !s.print_duplex,
+        ));
+
+    let info_row = SizedBox(Some(inner_w), Some(100.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Start)
+            .gap(0.0)
+            .child(info_col)
+            .flex(1, filler(clear()))
+            .child(checks_col),
+    );
+
+    let paper_value = match state.print_paper_source {
+        0 => "使用打印机设置".to_string(),
+        idx => state
+            .print_paper_sources
+            .get(idx - 1)
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| "使用打印机设置".to_string()),
+    };
+    let paper_open = state.popup == Popup::PrintPaperSource;
+    let paper_menu: Option<AnyView<State>> = if paper_open {
+        let mut items: Vec<AnyView<State>> = Vec::new();
+        items.push(print_combo_item(
+            "使用打印机设置".to_string(),
+            162.0,
+            state.print_paper_source == 0,
+            "pr-paper-0".into(),
+            &hover,
+            pal,
+            |s| {
+                s.print_paper_source = 0;
+                s.print_error.clear();
+            },
+        ));
+        for (i, (name, _)) in state.print_paper_sources.iter().enumerate() {
+            items.push(print_combo_item(
+                name.clone(),
+                162.0,
+                state.print_paper_source == i + 1,
+                format!("pr-paper-{}", i + 1),
+                &hover,
+                pal,
+                move |s| {
+                    s.print_paper_source = i + 1;
+                    s.print_error.clear();
+                },
+            ));
+        }
+        Some(menu_panel(items, pal, 173.0))
+    } else {
+        None
+    };
+    let paper_combo = print_combo(
+        paper_value,
+        173.0,
+        "pr-paper".into(),
+        paper_open,
+        Popup::PrintPaperSource,
+        &hover,
+        pal,
+        paper_menu,
+    );
+    let paper_row = SizedBox(Some(inner_w), Some(26.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .child(any(
+                SizedBox(Some(76.0), Some(25.0)).child(Align(
+                    Alignment::new(-1.0, 0.0),
+                    text("纸张来源(S)".to_string()).size(12.5).color(p.text),
+                )),
+            ))
+            .child(paper_combo),
+    );
+
+    let printer_section = column()
+        .cross_axis(CrossAxisAlignment::Start)
+        .child(any(Padding(
+            inset(0.0, 0.0, 0.0, 7.0),
+            text(t(lang, "打印机").to_string())
+                .size(13.5)
+                .color(p.text)
+                .weight(FontWeight::SEMI_BOLD),
+        )))
+        .child(any(name_row))
+        .child(any(Padding(inset(0.0, 3.0, 0.0, 2.0), info_row)))
+        .child(any(paper_row));
+
+    // --- Lower two-column area --------------------------------------------
+    let left_w = 320.0;
+    let right_w = 254.0;
+
+    // 打印范围
+    let mode_all = state.print_range_mode == PrintRangeMode::All;
+    let mode_current = state.print_range_mode == PrintRangeMode::Current;
+    let mode_pages = state.print_range_mode == PrintRangeMode::Pages;
+    let mode_custom = state.print_range_mode == PrintRangeMode::Custom;
+
+    let range_all = print_radio_row(
+        "全部(A)",
+        mode_all,
+        true,
+        "pr-range-all".into(),
+        &hover,
+        pal,
+        |s| {
+            s.print_range_mode = PrintRangeMode::All;
+            s.print_error.clear();
+        },
+    );
+    let range_current = print_radio_row(
+        "当前页(U)",
+        mode_current,
+        true,
+        "pr-range-current".into(),
+        &hover,
+        pal,
+        |s| {
+            s.print_range_mode = PrintRangeMode::Current;
+            s.print_error.clear();
+        },
+    );
+
+    let range_pages = SizedBox(Some(left_w), Some(26.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(5.0)
+            .child(print_radio_dot(
+                mode_pages,
+                true,
+                "pr-range-pages-dot".into(),
+                &hover,
+                pal,
+                |s| {
+                    s.print_range_mode = PrintRangeMode::Pages;
+                    s.print_error.clear();
+                },
+            ))
+            .child(any(
+                GestureDetector(SizedBox(Some(74.0), Some(25.0)).child(Align(
+                    Alignment::new(-1.0, 0.0),
+                    text("页面范围(V)".to_string()).size(12.3).color(p.text),
+                )))
+                .on_tap(|s: &mut State| {
+                    s.print_range_mode = PrintRangeMode::Pages;
                     s.print_error.clear();
                 }),
-            )
-            .fill(bg)
-            .radius(4.0)
-            .border(if active { p.accent } else { p.border }, 1.0);
-            plist.push(hover_wrap(any(body), key));
+            ))
+            .child(any(print_text_field(
+                state.print_range.clone(),
+                "输入1,3,5-12",
+                178.0,
+                pal,
+                |s: &mut State, v: String| {
+                    s.print_range = v;
+                    if !s.print_range.trim().is_empty() {
+                        s.print_range_mode = PrintRangeMode::Pages;
+                    }
+                    s.print_error.clear();
+                },
+            ))),
+    );
+
+    let range_custom = SizedBox(Some(left_w), Some(26.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(5.0)
+            .child(print_radio_dot(
+                mode_custom,
+                true,
+                "pr-range-custom-dot".into(),
+                &hover,
+                pal,
+                |s| {
+                    s.print_range_mode = PrintRangeMode::Custom;
+                    s.print_error.clear();
+                },
+            ))
+            .child(any(
+                GestureDetector(SizedBox(Some(74.0), Some(25.0)).child(Align(
+                    Alignment::new(-1.0, 0.0),
+                    text("页码范围(G)".to_string()).size(12.3).color(p.text),
+                )))
+                .on_tap(|s: &mut State| {
+                    s.print_range_mode = PrintRangeMode::Custom;
+                    s.print_error.clear();
+                }),
+            ))
+            .child(any(print_text_field(
+                state.print_custom_range.clone(),
+                "输入1,3,5-12或s2p1",
+                178.0,
+                pal,
+                |s: &mut State, v: String| {
+                    s.print_custom_range = v;
+                    if !s.print_custom_range.trim().is_empty() {
+                        s.print_range_mode = PrintRangeMode::Custom;
+                    }
+                    s.print_error.clear();
+                },
+            )))
+            .child(any({
+                let hov = is_hover(&hover, "pr-range-help");
+                let help_btn = SizedBox(Some(15.0), Some(15.0)).child(
+                    container(Align(
+                        Alignment::CENTER,
+                        text("?".to_string()).size(9.5).color(if hov { p.accent } else { p.muted }),
+                    ))
+                    .fill(clear())
+                    .radius(7.5)
+                    .border(if hov { p.accent } else { p.muted }, 1.0),
+                );
+                let g = GestureDetector(help_btn).on_tap(|s: &mut State| {
+                    s.message = "页码范围示例：1,3,5-12 或 s2p1（第 2 节第 1 页）".to_string();
+                });
+                hover_wrap(any(g), "pr-range-help".into())
+            })),
+    );
+
+    let range_selection = print_radio_row(
+        "所选内容(E)",
+        false,
+        false,
+        "pr-range-selection".into(),
+        &hover,
+        pal,
+        |_| {},
+    );
+
+    let what_labels = ["范围中所有页面", "范围中奇数页", "范围中偶数页"];
+    let what_value = what_labels
+        .get(state.print_print_what as usize)
+        .copied()
+        .unwrap_or("范围中所有页面")
+        .to_string();
+    let what_open = state.popup == Popup::PrintWhat;
+    let what_menu: Option<AnyView<State>> = if what_open {
+        let mut items: Vec<AnyView<State>> = Vec::new();
+        for (i, label) in what_labels.iter().enumerate() {
+            items.push(print_combo_item(
+                label.to_string(),
+                186.0,
+                state.print_print_what as usize == i,
+                format!("pr-what-{i}"),
+                &hover,
+                pal,
+                move |s| {
+                    s.print_print_what = i as u8;
+                    s.print_error.clear();
+                },
+            ));
         }
+        Some(menu_panel(items, pal, 196.0))
+    } else {
+        None
+    };
+    let what_combo = print_combo(
+        what_value,
+        196.0,
+        "pr-what".into(),
+        what_open,
+        Popup::PrintWhat,
+        &hover,
+        pal,
+        what_menu,
+    );
+    let what_row = SizedBox(Some(left_w), Some(26.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .child(any(
+                SizedBox(Some(69.0), Some(25.0)).child(Align(
+                    Alignment::new(-1.0, 0.0),
+                    text("打印(N)".to_string()).size(12.5).color(p.text),
+                )),
+            ))
+            .child(what_combo),
+    );
+
+    // 并打顺序 (disabled when 1 page per sheet, like the classic dialog)
+    let order_enabled = state.print_per_sheet > 1;
+    let order_col = column()
+        .cross_axis(CrossAxisAlignment::Start)
+        .child(any(SizedBox(Some(92.0), Some(25.0)).child(print_radio_row(
+            "从左到右(F)",
+            state.print_order == 0,
+            order_enabled,
+            "pr-order-ltr".into(),
+            &hover,
+            pal,
+            |s| s.print_order = 0,
+        ))))
+        .child(any(SizedBox(Some(92.0), Some(25.0)).child(print_radio_row(
+            "从上到下(B)",
+            state.print_order == 1,
+            order_enabled,
+            "pr-order-ttb".into(),
+            &hover,
+            pal,
+            |s| s.print_order = 1,
+        ))))
+        .child(any(SizedBox(Some(92.0), Some(25.0)).child(print_radio_row(
+            "重复(R)",
+            state.print_order == 2,
+            order_enabled,
+            "pr-order-repeat".into(),
+            &hover,
+            pal,
+            |s| s.print_order = 2,
+        ))));
+    let order_row = row()
+        .cross_axis(CrossAxisAlignment::Start)
+        .gap(0.0)
+        .child(any(order_col))
+        .child(any(Padding(inset(4.0, 2.0, 0.0, 0.0), nup_diagram(pal))));
+
+    let left_col = column()
+        .cross_axis(CrossAxisAlignment::Start)
+        .child(any(text(t(lang, "打印范围").to_string())
+            .size(13.5)
+            .color(p.text)
+            .weight(FontWeight::SEMI_BOLD)))
+        .child(any(SizedBox(Some(left_w), Some(25.0)).child(Align(
+            Alignment::new(-1.0, 0.0),
+            range_all,
+        ))))
+        .child(any(SizedBox(Some(left_w), Some(25.0)).child(Align(
+            Alignment::new(-1.0, 0.0),
+            range_current,
+        ))))
+        .child(any(range_pages))
+        .child(any(range_custom))
+        .child(any(SizedBox(Some(left_w), Some(25.0)).child(Align(
+            Alignment::new(-1.0, 0.0),
+            range_selection,
+        ))))
+        .child(any(Padding(inset(0.0, 7.0, 0.0, 7.0), what_row)))
+        .child(any(text(t(lang, "并打顺序").to_string())
+            .size(13.5)
+            .color(if order_enabled { p.text } else { p.muted })
+            .weight(FontWeight::SEMI_BOLD)))
+        .child(any(Padding(inset(0.0, 3.0, 0.0, 0.0), order_row)));
+
+    // 副本
+    let copies_value = state.print_copies.clone();
+    let spin_up = GestureDetector(SizedBox(Some(22.0), Some(12.5)).child(Align(
+        Alignment::CENTER,
+        frust::icon(icons::CHEVRON_UP)
+            .size(8.0)
+            .stroke_width(1.8)
+            .color(p.muted),
+    )))
+    .on_tap(|s: &mut State| {
+        let n = s.print_copies.trim().parse::<u32>().unwrap_or(1);
+        s.print_copies = (n.saturating_add(1)).min(99).to_string();
+        s.print_error.clear();
+    });
+    let spin_down = GestureDetector(SizedBox(Some(22.0), Some(12.5)).child(Align(
+        Alignment::CENTER,
+        frust::icon(icons::CHEVRON_DOWN)
+            .size(8.0)
+            .stroke_width(1.8)
+            .color(p.muted),
+    )))
+    .on_tap(|s: &mut State| {
+        let n = s.print_copies.trim().parse::<u32>().unwrap_or(1);
+        s.print_copies = n.saturating_sub(1).max(1).to_string();
+        s.print_error.clear();
+    });
+    let spinner = SizedBox(Some(72.0), Some(26.0)).child(
+        container(
+            row()
+                .cross_axis(CrossAxisAlignment::Stretch)
+                .child(any(
+                    SizedBox(Some(46.0), Some(24.0)).child(
+                        text_input(copies_value, |s: &mut State, v: String| {
+                            s.print_copies = v;
+                            s.print_error.clear();
+                        })
+                        .text_style(frust::authoring::text::TextStyle::new(12.5, p.text))
+                        .padding(6.0, 3.0)
+                        .corner_radius(2.0)
+                        .border_width(0.0),
+                    ),
+                ))
+                .child(any(
+                    SizedBox(Some(22.0), Some(24.0)).child(
+                        column()
+                            .cross_axis(CrossAxisAlignment::Stretch)
+                            .child(any(spin_up))
+                            .child(any(spin_down)),
+                    ),
+                )),
+        )
+        .fill(p.panel)
+        .radius(3.0)
+        .border(p.border, 1.0),
+    );
+    let copies_row = SizedBox(Some(right_w), Some(26.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .child(any(
+                SizedBox(Some(51.0), Some(25.0)).child(Align(
+                    Alignment::new(-1.0, 0.0),
+                    text("份数(C)".to_string()).size(12.5).color(p.text),
+                )),
+            ))
+            .child(spinner)
+            .child(any(Padding(inset(8.0, 0.0, 0.0, 0.0), collate_illustration(pal)))),
+    );
+
+    let collate_row = print_check_row(
+        "逐份打印(T)",
+        state.print_collate,
+        true,
+        "pr-collate".into(),
+        &hover,
+        pal,
+        |s| s.print_collate = !s.print_collate,
+    );
+
+    // 并打和缩放
+    let nup_labels = [1usize, 2, 4, 6, 8, 16];
+    let nup_value = format!("{} 版", state.print_per_sheet);
+    let nup_open = state.popup == Popup::PrintNup;
+    let nup_menu: Option<AnyView<State>> = if nup_open {
+        let mut items: Vec<AnyView<State>> = Vec::new();
+        for (i, n) in nup_labels.iter().enumerate() {
+            let n = *n;
+            items.push(print_combo_item(
+                format!("{} 版", n),
+                150.0,
+                state.print_per_sheet == n,
+                format!("pr-nup-{i}"),
+                &hover,
+                pal,
+                move |s| {
+                    s.print_per_sheet = n;
+                    if n <= 1 {
+                        s.print_separator = false;
+                    }
+                    s.print_error.clear();
+                },
+            ));
+        }
+        Some(menu_panel(items, pal, 160.0))
+    } else {
+        None
+    };
+    let nup_combo = print_combo(
+        nup_value,
+        160.0,
+        "pr-nup".into(),
+        nup_open,
+        Popup::PrintNup,
+        &hover,
+        pal,
+        nup_menu,
+    );
+    let nup_row = SizedBox(Some(right_w), Some(26.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .child(any(
+                SizedBox(Some(86.0), Some(25.0)).child(Align(
+                    Alignment::new(-1.0, 0.0),
+                    text("每页的版数(H)".to_string()).size(12.5).color(p.text),
+                )),
+            ))
+            .child(nup_combo),
+    );
+
+    let scale_value = if state.print_fit_to_page {
+        "按纸型缩放"
+    } else {
+        "无缩放"
     }
-    let list_box = container(Padding(
-        inset(6.0, 6.0, 6.0, 6.0),
-        column()
-            .cross_axis(CrossAxisAlignment::Stretch)
-            .gap(4.0)
-            .children(plist),
-    ))
-    .fill(p.panel)
-    .radius(6.0)
-    .border(p.border, 1.0);
+    .to_string();
+    let scale_open = state.popup == Popup::PrintScale;
+    let scale_menu: Option<AnyView<State>> = if scale_open {
+        let mut items: Vec<AnyView<State>> = Vec::new();
+        for (i, label) in ["无缩放", "按纸型缩放"].iter().enumerate() {
+            items.push(print_combo_item(
+                label.to_string(),
+                150.0,
+                state.print_fit_to_page == (i == 1),
+                format!("pr-scale-{i}"),
+                &hover,
+                pal,
+                move |s| {
+                    s.print_fit_to_page = i == 1;
+                    s.print_error.clear();
+                },
+            ));
+        }
+        Some(menu_panel(items, pal, 160.0))
+    } else {
+        None
+    };
+    let scale_combo = print_combo(
+        scale_value,
+        160.0,
+        "pr-scale".into(),
+        scale_open,
+        Popup::PrintScale,
+        &hover,
+        pal,
+        scale_menu,
+    );
+    let scale_row = SizedBox(Some(right_w), Some(26.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .child(any(
+                SizedBox(Some(86.0), Some(25.0)).child(Align(
+                    Alignment::new(-1.0, 0.0),
+                    text("按纸型缩放(Z)".to_string()).size(12.5).color(p.text),
+                )),
+            ))
+            .child(scale_combo),
+    );
 
-    let options = row()
-        .cross_axis(CrossAxisAlignment::Center)
-        .gap(20.0)
-        .child(any(labeled_input(
-            t(lang, "份数").to_string(),
-            state.print_copies.clone(),
-            "1".to_string(),
-            64.0,
-            pal,
-            |s: &mut State, v: String| {
-                s.print_copies = v;
-                s.print_error.clear();
-            },
-        )))
-        .child(any(labeled_input(
-            t(lang, "页码范围").to_string(),
-            state.print_range.clone(),
-            t(lang, "全部（如 1-3,5）").to_string(),
-            170.0,
-            pal,
-            |s: &mut State, v: String| {
-                s.print_range = v;
-                s.print_error.clear();
-            },
-        )));
+    let separator_enabled = state.print_per_sheet > 1;
+    let separator_row = print_check_row(
+        "并打时绘制分隔线(D)",
+        state.print_separator && separator_enabled,
+        separator_enabled,
+        "pr-separator".into(),
+        &hover,
+        pal,
+        |s| {
+            if s.print_per_sheet > 1 {
+                s.print_separator = !s.print_separator;
+            }
+        },
+    );
 
-    let mut body: Vec<AnyView<State>> = vec![
-        any(dialog_text(info, 12.0, p.muted)),
-        any(dialog_text(t(lang, "打印机").to_string(), 12.0, p.muted)),
-        any(list_box),
-        any(options),
-    ];
+    let right_col = column()
+        .cross_axis(CrossAxisAlignment::Start)
+        .child(any(text(t(lang, "副本").to_string())
+            .size(13.5)
+            .color(p.text)
+            .weight(FontWeight::SEMI_BOLD)))
+        .child(any(Padding(inset(0.0, 4.0, 0.0, 0.0), copies_row)))
+        .child(any(Padding(inset(0.0, 10.0, 0.0, 0.0), collate_row)))
+        .child(any(Padding(inset(0.0, 28.0, 0.0, 0.0), text(t(lang, "并打和缩放").to_string())
+            .size(13.5)
+            .color(p.text)
+            .weight(FontWeight::SEMI_BOLD))))
+        .child(any(Padding(inset(0.0, 5.0, 0.0, 0.0), nup_row)))
+        .child(any(Padding(inset(0.0, 8.0, 0.0, 0.0), scale_row)))
+        .child(any(Padding(inset(0.0, 4.0, 0.0, 0.0), separator_row)));
+
+    let lower = SizedBox(Some(inner_w), None).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Start)
+            .gap(14.0)
+            .child(any(SizedBox(Some(left_w), None).child(left_col)))
+            .child(any(SizedBox(Some(right_w), None).child(right_col))),
+    );
+
+    // --- Bottom buttons ----------------------------------------------------
+    let proof_btn = print_small_button(
+        t(lang, "校对").to_string().as_str(),
+        75.0,
+        "pr-proof".into(),
+        &hover,
+        pal,
+        |s| s.open_print_preview(),
+    );
+    let options_btn = print_small_button(
+        t(lang, "选项(O)...").to_string().as_str(),
+        84.0,
+        "pr-options".into(),
+        &hover,
+        pal,
+        |s| s.open_insert(Dialog::PageSetup),
+    );
+    let print_btn = print_primary_button(
+        t(lang, "打印").to_string().as_str(),
+        75.0,
+        "pr-print".into(),
+        &hover,
+        pal,
+        |s| s.confirm_print(),
+    );
+    let close_btn = print_small_button(
+        t(lang, "关闭").to_string().as_str(),
+        75.0,
+        "pr-close".into(),
+        &hover,
+        pal,
+        |s| s.cancel_print_settings(),
+    );
+    let buttons_row = SizedBox(Some(inner_w), Some(26.0)).child(
+        row()
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(8.0)
+            .child(proof_btn)
+            .child(options_btn)
+            .flex(1, filler(clear()))
+            .child(print_btn)
+            .child(close_btn),
+    );
+
+    let mut content_col = column()
+        .cross_axis(CrossAxisAlignment::Start)
+        .child(any(printer_section))
+        .child(any(Padding(inset(0.0, 14.0, 0.0, 0.0), lower)));
     if !state.print_error.is_empty() {
-        body.push(any(dialog_text(state.print_error.clone(), 12.0, p.dirty)));
+        content_col = content_col.child(any(Padding(
+            inset(0.0, 6.0, 0.0, 0.0),
+            text(state.print_error.clone())
+                .size(12.0)
+                .color(p.danger),
+        )));
     }
-    body.push(any(dialog_text(
-        t(lang, "打印将使用当前页面设置，可在页面设置中调整纸张与页边距。").to_string(),
-        11.0,
-        p.muted,
+    content_col = content_col.child(any(Padding(
+        inset(0.0, 30.0, 0.0, 0.0),
+        buttons_row,
     )));
 
-    let buttons = vec![
-        dialog_button(
-            t(lang, "刷新").to_string(),
-            "pr-refresh".into(),
-            false,
-            &hover,
-            pal,
-            |s: &mut State| s.refresh_print_dialog(),
-        ),
-        dialog_button(
-            t(lang, "取消").to_string(),
-            "pr-cancel".into(),
-            false,
-            &hover,
-            pal,
-            |s: &mut State| s.cancel_print_settings(),
-        ),
-        dialog_button(
-            t(lang, "打印").to_string(),
-            "pr-print".into(),
-            true,
-            &hover,
-            pal,
-            |s: &mut State| s.confirm_print(),
-        ),
-    ];
+    let card = column()
+        .cross_axis(CrossAxisAlignment::Start)
+        .child(any(title_bar))
+        .child(any(Padding(
+            inset(16.0, 8.0, 16.0, 12.0),
+            SizedBox(Some(inner_w), None).child(content_col),
+        )));
 
-    dialog_panel(t(lang, "打印设置").to_string(), 680.0, pal, body, buttons)
+    any(Align(
+        Alignment::CENTER,
+        container(card)
+            .fill(p.bg)
+            .radius(3.0)
+            .border(p.border, 1.0),
+    ))
 }
 
 fn print_preview(state: &State, pal: &Palette) -> AnyView<State> {

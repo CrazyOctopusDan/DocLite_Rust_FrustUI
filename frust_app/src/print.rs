@@ -110,27 +110,109 @@ pub fn page_count(_doc: &Document, _page: &PageSetup) -> usize {
     1
 }
 
-/// Parse a 1-based page range ("1-3, 5"). An empty string means all pages.
+// ---------------------------------------------------------------------------
+// Print options & printer details (mirrors the classic print dialog)
+// ---------------------------------------------------------------------------
+
+/// Detailed information shown under the printer selector.
+#[derive(Clone, Default)]
+pub struct PrinterDetails {
+    pub status: String,
+    pub driver: String,
+    pub port: String,
+    pub location: String,
+    pub comment: String,
+    /// Paper sources as `(name, DEVMODE dmDefaultSource id)`.
+    pub paper_sources: Vec<(String, u16)>,
+    pub duplex_capable: bool,
+}
+
+/// Full set of controls exposed by the print settings dialog.
+#[derive(Clone, Debug)]
+pub struct PrintOptions<'a> {
+    pub copies: u32,
+    pub range: &'a str,
+    pub collate: bool,
+    pub pages_per_sheet: usize,
+    /// 0 = left to right, 1 = top to bottom, 2 = repeat each page.
+    pub page_order: u8,
+    pub separator: bool,
+    pub mirror: bool,
+    pub duplex: bool,
+    /// DEVMODE `dmDefaultSource` paper-source id; 0 keeps the driver default.
+    pub paper_source: u16,
+    /// 0 = all pages in range, 1 = odd pages, 2 = even pages.
+    pub odd_even: u8,
+    pub fit_to_page: bool,
+    pub output_path: Option<&'a std::path::Path>,
+}
+
+impl<'a> PrintOptions<'a> {
+    pub fn new(range: &'a str) -> Self {
+        Self {
+            copies: 1,
+            range,
+            collate: true,
+            pages_per_sheet: 1,
+            page_order: 0,
+            separator: false,
+            mirror: false,
+            duplex: false,
+            paper_source: 0,
+            odd_even: 0,
+            fit_to_page: false,
+            output_path: None,
+        }
+    }
+}
+
+/// Parses one 1-based page token: `3`, `p3`, `s1p3`, or `s2p1` (section is
+/// accepted leniently; DocLite documents have a single section).
+fn parse_page_token(tok: &str) -> Result<usize, String> {
+    let t = tok.trim();
+    let low = t.to_ascii_lowercase();
+    if let Some(rest) = low.strip_prefix('p') {
+        return rest
+            .parse::<usize>()
+            .map_err(|_| "页码范围无效".to_string());
+    }
+    if let Some(rest) = low.strip_prefix('s') {
+        if let Some((_sec, page)) = rest.split_once('p') {
+            return page
+                .parse::<usize>()
+                .map_err(|_| "页码范围无效".to_string());
+        }
+        return Err("页码范围无效".to_string());
+    }
+    t.parse::<usize>().map_err(|_| "页码范围无效".to_string())
+}
+
+/// Parse a 1-based page range ("1-3, 5"; also accepts `s2p1` tokens). An empty
+/// string means all pages.
 pub fn parse_page_range(spec: &str, total: usize) -> Result<Vec<usize>, String> {
     let s = spec.trim();
     if s.is_empty() || s == "全部" || s.eq_ignore_ascii_case("all") {
         return Ok((0..total).collect());
     }
+    let normalized = s
+        .replace('，', ",")
+        .replace('；', ",")
+        .replace(';', ",");
     let mut pages: Vec<usize> = Vec::new();
-    for part in s.replace('，', ",").split(',') {
+    for part in normalized.split(|c| c == ',' || c == ' ' || c == '\t' || c == '\n') {
         let part = part.trim();
         if part.is_empty() {
             continue;
         }
         let (from, to) = if let Some((a, b)) = part.split_once('-') {
-            let a: usize = a.trim().parse().map_err(|_| "页码范围无效".to_string())?;
-            let b: usize = b.trim().parse().map_err(|_| "页码范围无效".to_string())?;
+            let a = parse_page_token(a)?;
+            let b = parse_page_token(b)?;
             if a == 0 || b < a {
                 return Err("页码范围无效".to_string());
             }
             (a, b)
         } else {
-            let n: usize = part.parse().map_err(|_| "页码范围无效".to_string())?;
+            let n = parse_page_token(part)?;
             if n == 0 {
                 return Err("页码范围无效".to_string());
             }
@@ -153,6 +235,47 @@ pub fn parse_page_range(spec: &str, total: usize) -> Result<Vec<usize>, String> 
 }
 
 #[cfg(windows)]
+pub fn printer_details(printer: &str) -> PrinterDetails {
+    imp::printer_details(printer)
+}
+
+#[cfg(not(windows))]
+pub fn printer_details(_printer: &str) -> PrinterDetails {
+    PrinterDetails::default()
+}
+
+#[cfg(windows)]
+pub fn show_printer_properties(printer: &str) {
+    imp::show_printer_properties(printer);
+}
+
+#[cfg(not(windows))]
+pub fn show_printer_properties(_printer: &str) {}
+
+#[cfg(windows)]
+pub fn print_document_with(
+    doc: &Document,
+    title: &str,
+    page: &PageSetup,
+    printer: &str,
+    opts: &PrintOptions<'_>,
+) -> Result<usize, String> {
+    imp::print_document_with(doc, title, page, printer, opts)
+}
+
+#[cfg(not(windows))]
+pub fn print_document_with(
+    _doc: &Document,
+    _title: &str,
+    _page: &PageSetup,
+    _printer: &str,
+    _opts: &PrintOptions<'_>,
+) -> Result<usize, String> {
+    Err("当前系统不支持直接打印".to_string())
+}
+
+/// Convenience wrapper used by the CLI helper: simple copies + range + file.
+#[cfg(windows)]
 pub fn print_document(
     doc: &Document,
     title: &str,
@@ -162,7 +285,10 @@ pub fn print_document(
     range: &str,
     output_path: Option<&std::path::Path>,
 ) -> Result<usize, String> {
-    imp::print_document(doc, title, page, printer, copies, range, output_path)
+    let mut opts = PrintOptions::new(range);
+    opts.copies = copies;
+    opts.output_path = output_path;
+    imp::print_document_with(doc, title, page, printer, &opts)
 }
 
 #[cfg(not(windows))]
@@ -184,11 +310,10 @@ pub fn print_document(
 
 #[cfg(windows)]
 mod imp {
-    use super::{parse_page_range, runs_plain, strip_html, latex_plain};
+    use super::{parse_page_range, runs_plain, strip_html, latex_plain, PrintOptions, PrinterDetails};
     use crate::markdown::{Align, Block, BlockKind, Document, Run, TableBlock};
     use crate::model::{PageMetrics, PageSetup, SizeKey};
     use std::ffi::c_void;
-    use std::path::Path;
 
     type Handle = isize;
     type Hdc = isize;
@@ -230,6 +355,49 @@ mod imp {
         server_name: *mut u16,
         attributes: u32,
     }
+
+    #[repr(C)]
+    struct PrinterInfo2W {
+        server_name: *mut u16,
+        printer_name: *mut u16,
+        share_name: *mut u16,
+        port_name: *mut u16,
+        driver_name: *mut u16,
+        comment: *mut u16,
+        location: *mut u16,
+        dev_mode: *mut c_void,
+        sep_file: *mut u16,
+        print_processor: *mut u16,
+        datatype: *mut u16,
+        parameters: *mut u16,
+        security_descriptor: *mut c_void,
+        attributes: u32,
+        priority: u32,
+        default_priority: u32,
+        start_time: u32,
+        until_time: u32,
+        status: u32,
+        c_jobs: u32,
+        average_ppm: u32,
+    }
+
+    #[repr(C)]
+    struct Xform {
+        e_m11: f32,
+        e_m12: f32,
+        e_m21: f32,
+        e_m22: f32,
+        e_dx: f32,
+        e_dy: f32,
+    }
+
+    const DC_PAPERSOURCE: u16 = 1;
+    const DC_PAPERNAMES: u16 = 16;
+    const DC_DUPLEX: u16 = 7;
+    const DM_IN_BUFFER: u32 = 8;
+    const DM_DEFAULTSOURCE: u32 = 0x0000_0200;
+    const DM_DUPLEX: u32 = 0x0000_1000;
+    const GM_ADVANCED: i32 = 2;
 
     const TRANSPARENT: i32 = 1;
     const TT_NOPREFIX: u32 = 0x0000_0800;
@@ -308,6 +476,13 @@ mod imp {
         fn SetWindowExtEx(hdc: Hdc, x: i32, y: i32, old: *mut Point) -> Bool;
         fn SetViewportExtEx(hdc: Hdc, x: i32, y: i32, old: *mut Point) -> Bool;
         fn SetViewportOrgEx(hdc: Hdc, x: i32, y: i32, old: *mut Point) -> Bool;
+        fn SetGraphicsMode(hdc: Hdc, mode: i32) -> i32;
+        fn SetWorldTransform(hdc: Hdc, xform: *const Xform) -> Bool;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
     }
 
     #[link(name = "winspool")]
@@ -329,6 +504,26 @@ mod imp {
             dev_mode_out: *mut u8,
             dev_mode_in: *const u8,
             mode: u32,
+        ) -> i32;
+        fn OpenPrinterW(
+            name: *const u16,
+            printer: *mut Handle,
+            defaults: *const c_void,
+        ) -> Bool;
+        fn ClosePrinter(printer: Handle) -> Bool;
+        fn GetPrinterW(
+            printer: Handle,
+            level: u32,
+            buffer: *mut u8,
+            cb_buf: u32,
+            needed: *mut u32,
+        ) -> Bool;
+        fn DeviceCapabilitiesW(
+            device: *const u16,
+            port: *const u16,
+            capability: u16,
+            output: *mut u16,
+            dev_mode: *const c_void,
         ) -> i32;
     }
 
@@ -568,6 +763,219 @@ mod imp {
             }
         }
         (out, default)
+    }
+
+    fn status_text(status: u32) -> String {
+        if status == 0 {
+            return "空闲".to_string();
+        }
+        let flags: [(u32, &str); 21] = [
+            (0x0000_0001, "已暂停"),
+            (0x0000_0002, "错误"),
+            (0x0000_0004, "正在删除"),
+            (0x0000_0008, "卡纸"),
+            (0x0000_0010, "缺纸"),
+            (0x0000_0020, "需要手动进纸"),
+            (0x0000_0040, "纸张问题"),
+            (0x0000_0080, "脱机"),
+            (0x0000_0100, "I/O 活动"),
+            (0x0000_0200, "忙碌"),
+            (0x0000_0400, "正在打印"),
+            (0x0000_0800, "输出纸盒已满"),
+            (0x0000_1000, "不可用"),
+            (0x0000_2000, "正在处理"),
+            (0x0000_4000, "正在初始化"),
+            (0x0000_8000, "正在预热"),
+            (0x0001_0000, "墨粉不足"),
+            (0x0002_0000, "墨粉耗尽"),
+            (0x0004_0000, "页面输出错误"),
+            (0x0008_0000, "需要用户干预"),
+            (0x0100_0000, "内存不足"),
+        ];
+        let mut parts = Vec::new();
+        for (bit, label) in flags {
+            if status & bit != 0 {
+                parts.push(label.to_string());
+            }
+        }
+        if parts.is_empty() {
+            "空闲".to_string()
+        } else {
+            parts.join(" / ")
+        }
+    }
+
+    fn printer_paper_sources(device: &str, port: &str) -> Vec<(String, u16)> {
+        let dev_w = wide(device);
+        let port_w = wide(port);
+        let mut out = Vec::new();
+        let count = unsafe {
+            DeviceCapabilitiesW(
+                dev_w.as_ptr(),
+                port_w.as_ptr(),
+                DC_PAPERSOURCE,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if count > 0 && count < 512 {
+            let mut ids = vec![0u16; count as usize];
+            let got = unsafe {
+                DeviceCapabilitiesW(
+                    dev_w.as_ptr(),
+                    port_w.as_ptr(),
+                    DC_PAPERSOURCE,
+                    ids.as_mut_ptr(),
+                    std::ptr::null(),
+                )
+            };
+            if got > 0 {
+                let name_count = unsafe {
+                    DeviceCapabilitiesW(
+                        dev_w.as_ptr(),
+                        port_w.as_ptr(),
+                        DC_PAPERNAMES,
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    )
+                };
+                let mut names: Vec<String> = Vec::new();
+                if name_count > 0 && name_count < 512 {
+                    let mut buf = vec![0u16; (name_count as usize) * 64];
+                    let ngot = unsafe {
+                        DeviceCapabilitiesW(
+                            dev_w.as_ptr(),
+                            port_w.as_ptr(),
+                            DC_PAPERNAMES,
+                            buf.as_mut_ptr(),
+                            std::ptr::null(),
+                        )
+                    };
+                    if ngot > 0 {
+                        for i in 0..name_count as usize {
+                            let start = i * 64;
+                            if start + 64 > buf.len() {
+                                break;
+                            }
+                            let slice = &buf[start..start + 64];
+                            let len = slice.iter().position(|&c| c == 0).unwrap_or(64);
+                            names.push(String::from_utf16_lossy(&slice[..len]).trim().to_string());
+                        }
+                    }
+                }
+                for (i, &id) in ids.iter().take(got as usize).enumerate() {
+                    let name = names
+                        .get(i)
+                        .filter(|n| !n.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| format!("纸盒 {}", i + 1));
+                    if !out.iter().any(|(n, _)| n == &name) {
+                        out.push((name, id));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn printer_details(printer: &str) -> PrinterDetails {
+        let mut details = PrinterDetails::default();
+        details.status = "未知".to_string();
+        if printer.trim().is_empty() {
+            details.status = "—".to_string();
+            return details;
+        }
+        let name_w = wide(printer);
+        let mut handle: Handle = 0;
+        let ok = unsafe { OpenPrinterW(name_w.as_ptr(), &mut handle, std::ptr::null()) };
+        if ok != 0 && handle != 0 {
+            let mut needed: u32 = 0;
+            unsafe {
+                GetPrinterW(handle, 2, std::ptr::null_mut(), 0, &mut needed);
+            }
+            if needed > 0 {
+                let mut buf = vec![0u8; needed as usize];
+                let got = unsafe {
+                    GetPrinterW(handle, 2, buf.as_mut_ptr(), needed, &mut needed)
+                };
+                if got != 0 {
+                    let info = unsafe {
+                        std::ptr::read_unaligned(buf.as_ptr() as *const PrinterInfo2W)
+                    };
+                    details.driver = from_wide_ptr(info.driver_name);
+                    details.port = from_wide_ptr(info.port_name);
+                    details.location = from_wide_ptr(info.location);
+                    details.comment = from_wide_ptr(info.comment);
+                    details.status = status_text(info.status);
+                }
+            }
+            unsafe {
+                ClosePrinter(handle);
+            }
+        }
+        if details.status.is_empty() {
+            details.status = "空闲".to_string();
+        }
+        let dev_w = wide(printer);
+        let port_w = wide(&details.port);
+        let dup = unsafe {
+            DeviceCapabilitiesW(
+                dev_w.as_ptr(),
+                port_w.as_ptr(),
+                DC_DUPLEX,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        details.duplex_capable = dup > 0;
+        details.paper_sources = printer_paper_sources(printer, &details.port);
+        details
+    }
+
+    pub fn show_printer_properties(printer: &str) {
+        if printer.trim().is_empty() {
+            return;
+        }
+        let device = wide(printer);
+        let needed = unsafe {
+            DocumentPropertiesW(
+                0,
+                device.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        if needed <= 0 {
+            return;
+        }
+        let mut dm = vec![0u8; needed as usize];
+        let got = unsafe {
+            DocumentPropertiesW(
+                0,
+                device.as_ptr(),
+                std::ptr::null(),
+                dm.as_mut_ptr(),
+                std::ptr::null(),
+                DM_OUT_BUFFER,
+            )
+        };
+        if got < 0 {
+            return;
+        }
+        let hwnd = unsafe { GetForegroundWindow() };
+        let mut out = vec![0u8; needed as usize];
+        unsafe {
+            DocumentPropertiesW(
+                hwnd,
+                device.as_ptr(),
+                std::ptr::null(),
+                out.as_mut_ptr(),
+                dm.as_ptr(),
+                DM_IN_BUFFER | DM_OUT_BUFFER,
+            );
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1156,7 +1564,8 @@ mod imp {
     /// Creates a printer DC configured with the document's paper size and
     /// orientation.  Returns the DC plus the DEVMODE buffer keeping it alive
     /// (the buffer only needs to outlive CreateDCW).
-    fn create_printer_dc(printer: &str, page: &PageSetup) -> Result<Hdc, String> {
+    #[allow(unused_assignments)]
+    fn create_printer_dc(printer: &str, page: &PageSetup, opts: &PrintOptions<'_>) -> Result<Hdc, String> {
         let device = wide(printer);
         let mut devmode: Vec<u8> = Vec::new();
         let mut dm_ptr: *const u8 = std::ptr::null();
@@ -1182,13 +1591,21 @@ mod imp {
                     DM_OUT_BUFFER,
                 )
             };
-            if got >= 0 && devmode.len() >= 92 {
+            if got >= 0 && devmode.len() >= 96 {
                 unsafe {
                     let fields = devmode.as_mut_ptr().add(72) as *mut u32;
                     *fields |= DM_ORIENTATION | DM_PAPERSIZE;
                     *(devmode.as_mut_ptr().add(76) as *mut i16) =
                         if page.landscape { 2 } else { 1 };
                     *(devmode.as_mut_ptr().add(78) as *mut i16) = paper_code(page.size);
+                    if opts.duplex {
+                        *fields |= DM_DUPLEX;
+                        *(devmode.as_mut_ptr().add(94) as *mut i16) = 2;
+                    }
+                    if opts.paper_source > 0 {
+                        *fields |= DM_DEFAULTSOURCE;
+                        *(devmode.as_mut_ptr().add(88) as *mut i16) = opts.paper_source as i16;
+                    }
                 }
                 dm_ptr = devmode.as_ptr();
             }
@@ -1214,7 +1631,15 @@ mod imp {
         }
     }
 
-    fn setup_mapping(hdc: Hdc, metrics: &PageMetrics) {
+    #[derive(Clone, Copy)]
+    struct PhysMetrics {
+        w: i32,
+        h: i32,
+        off_x: i32,
+        off_y: i32,
+    }
+
+    fn setup_mapping(hdc: Hdc, metrics: &PageMetrics) -> PhysMetrics {
         let mut phys_w = unsafe { GetDeviceCaps(hdc, PHYSICALWIDTH) };
         let mut phys_h = unsafe { GetDeviceCaps(hdc, PHYSICALHEIGHT) };
         if phys_w <= 0 || phys_h <= 0 {
@@ -1234,6 +1659,153 @@ mod imp {
             SetViewportExtEx(hdc, phys_w, phys_h, std::ptr::null_mut());
             SetViewportOrgEx(hdc, -off_x, -off_y, std::ptr::null_mut());
         }
+        PhysMetrics {
+            w: phys_w,
+            h: phys_h,
+            off_x,
+            off_y,
+        }
+    }
+
+    fn tile_grid(n: usize) -> (usize, usize) {
+        match n {
+            2 => (1, 2),
+            4 => (2, 2),
+            6 => (2, 3),
+            8 => (2, 4),
+            16 => (4, 4),
+            _ => (1, 1),
+        }
+    }
+
+    fn slot_position(k: usize, cols: usize, rows: usize, order: u8) -> (usize, usize) {
+        if order == 1 {
+            (k % rows.max(1), k / rows.max(1))
+        } else {
+            (k / cols.max(1), k % cols.max(1))
+        }
+    }
+
+    fn apply_tile_mapping(
+        hdc: Hdc,
+        metrics: &PageMetrics,
+        phys: &PhysMetrics,
+        cols: usize,
+        rows: usize,
+        row: usize,
+        col: usize,
+        mirror: bool,
+    ) {
+        let mw = metrics.width_px.round().max(1.0) as i32;
+        let mh = metrics.height_px.round().max(1.0) as i32;
+        let tile_w = (phys.w as f64 / cols.max(1) as f64).max(1.0);
+        let tile_h = (phys.h as f64 / rows.max(1) as f64).max(1.0);
+        let x0 = (col as f64 * tile_w).round() as i32;
+        let y0 = (row as f64 * tile_h).round() as i32;
+        let x1 = (((col + 1) as f64 * tile_w).round() as i32).min(phys.w);
+        let y1 = (((row + 1) as f64 * tile_h).round() as i32).min(phys.h);
+        let vw = (x1 - x0).max(1);
+        let vh = (y1 - y0).max(1);
+        unsafe {
+            SetWindowExtEx(hdc, mw, mh, std::ptr::null_mut());
+            SetViewportExtEx(hdc, vw, vh, std::ptr::null_mut());
+            SetViewportOrgEx(hdc, x0 - phys.off_x, y0 - phys.off_y, std::ptr::null_mut());
+            if mirror {
+                SetGraphicsMode(hdc, GM_ADVANCED);
+                let xf = Xform {
+                    e_m11: -1.0,
+                    e_m12: 0.0,
+                    e_m21: 0.0,
+                    e_m22: 1.0,
+                    e_dx: mw as f32,
+                    e_dy: 0.0,
+                };
+                SetWorldTransform(hdc, &xf);
+            }
+        }
+    }
+
+    fn print_sheet(
+        hdc: Hdc,
+        fonts: &[Hfont; FONT_COUNT],
+        layout: &Layout,
+        _page: &PageSetup,
+        phys: &PhysMetrics,
+        opts: &PrintOptions<'_>,
+        total_pages: usize,
+        sheet: &[usize],
+        cols: usize,
+        rows: usize,
+        per_sheet: usize,
+    ) -> Result<(), String> {
+        let started = unsafe { StartPage(hdc) };
+        if started <= 0 {
+            return Err("打印失败：无法开始页面".to_string());
+        }
+        for k in 0..per_sheet {
+            let page_idx = sheet.get(k).copied().unwrap_or(usize::MAX);
+            if page_idx == usize::MAX || page_idx >= layout.pages.len() {
+                continue;
+            }
+            let (row, col) = slot_position(k, cols, rows, opts.page_order);
+            apply_tile_mapping(hdc, &layout.metrics, phys, cols, rows, row, col, opts.mirror);
+            draw_page(
+                hdc,
+                fonts,
+                &layout.line_h,
+                &layout.pages[page_idx],
+                &layout.metrics,
+                page_idx,
+                total_pages,
+            );
+        }
+        if opts.separator && per_sheet > 1 {
+            let pw = layout.metrics.width_px.round().max(1.0) as i32;
+            let ph = layout.metrics.height_px.round().max(1.0) as i32;
+            unsafe {
+                SetWindowExtEx(hdc, pw, ph, std::ptr::null_mut());
+                SetViewportExtEx(hdc, phys.w, phys.h, std::ptr::null_mut());
+                SetViewportOrgEx(hdc, -phys.off_x, -phys.off_y, std::ptr::null_mut());
+                if opts.mirror {
+                    let xf = Xform {
+                        e_m11: 1.0,
+                        e_m12: 0.0,
+                        e_m21: 0.0,
+                        e_m22: 1.0,
+                        e_dx: 0.0,
+                        e_dy: 0.0,
+                    };
+                    SetWorldTransform(hdc, &xf);
+                }
+                let brush = CreateSolidBrush(rgb(176, 184, 194));
+                for i in 1..cols {
+                    let x = pw * i as i32 / cols as i32;
+                    let rect = Rect {
+                        left: x,
+                        top: 0,
+                        right: x + 1,
+                        bottom: ph,
+                    };
+                    FillRect(hdc, &rect, brush);
+                }
+                for i in 1..rows {
+                    let y = ph * i as i32 / rows as i32;
+                    let rect = Rect {
+                        left: 0,
+                        top: y,
+                        right: pw,
+                        bottom: y + 1,
+                    };
+                    FillRect(hdc, &rect, brush);
+                }
+                DeleteObject(brush);
+            }
+        }
+        let ended = unsafe { EndPage(hdc) };
+        if ended <= 0 {
+            return Err("打印失败：页面提交失败".to_string());
+        }
+        Ok(())
     }
 
     pub fn page_count(doc: &Document, page: &PageSetup) -> usize {
@@ -1251,22 +1823,21 @@ mod imp {
         count
     }
 
-    pub fn print_document(
+    pub fn print_document_with(
         doc: &Document,
         title: &str,
         page: &PageSetup,
         printer: &str,
-        copies: u32,
-        range: &str,
-        output_path: Option<&Path>,
+        opts: &PrintOptions<'_>,
     ) -> Result<usize, String> {
         let printer = printer.trim();
         if printer.is_empty() {
             return Err("未找到打印机，请先在系统中安装或连接打印机".to_string());
         }
-        if copies == 0 || copies > 99 {
+        if opts.copies == 0 || opts.copies > 99 {
             return Err("份数应为 1–99".to_string());
         }
+        let copies = opts.copies;
 
         // Paginate with a 96-dpi memory DC so layout is independent of the
         // printer driver's DPI.
@@ -1281,17 +1852,49 @@ mod imp {
             DeleteDC(mem);
         }
         let total_pages = layout.pages.len().max(1);
-        let selected = parse_page_range(range, total_pages)?;
+        let mut selected = parse_page_range(opts.range, total_pages)?;
+        match opts.odd_even {
+            1 => selected.retain(|idx| idx % 2 == 0),
+            2 => selected.retain(|idx| idx % 2 == 1),
+            _ => {}
+        }
         if selected.is_empty() {
+            return Err("所选页码范围中没有可打印的页面".to_string());
+        }
+
+        let per_sheet = if matches!(opts.pages_per_sheet, 2 | 4 | 6 | 8 | 16) {
+            opts.pages_per_sheet
+        } else {
+            1
+        };
+        let (cols, rows) = tile_grid(per_sheet);
+        let mut sheets: Vec<Vec<usize>> = Vec::new();
+        if per_sheet == 1 {
+            for &p in &selected {
+                sheets.push(vec![p]);
+            }
+        } else if opts.page_order == 2 {
+            // "Repeat": every page is repeated across all slots on its own sheet.
+            for &p in &selected {
+                sheets.push(vec![p; per_sheet]);
+            }
+        } else {
+            for chunk in selected.chunks(per_sheet) {
+                let mut sheet = chunk.to_vec();
+                sheet.resize(per_sheet, usize::MAX);
+                sheets.push(sheet);
+            }
+        }
+        if sheets.is_empty() {
             return Err("页码范围无效".to_string());
         }
 
-        let hdc = create_printer_dc(printer, page)?;
-        setup_mapping(hdc, &layout.metrics);
+        let hdc = create_printer_dc(printer, page, opts)?;
+        let phys = setup_mapping(hdc, &layout.metrics);
         let fonts = create_fonts();
 
         let doc_name_w = wide(if title.trim().is_empty() { "DocLite 文档" } else { title });
-        let output_w = output_path.map(|p| wide(&p.to_string_lossy()));
+        let output_w = opts.output_path.map(|p| wide(&p.to_string_lossy()));
         let di = DocInfoW {
             cb_size: std::mem::size_of::<DocInfoW>() as i32,
             doc_name: doc_name_w.as_ptr(),
@@ -1308,41 +1911,69 @@ mod imp {
             return Err(format!("无法启动打印任务（打印机：{}）", printer));
         }
 
-        let mut result: Result<usize, String> = Ok(selected.len() * copies as usize);
-        'copies: for _ in 0..copies {
-            for &page_idx in &selected {
-                let started = unsafe { StartPage(hdc) };
-                if started <= 0 {
-                    result = Err("打印失败：无法开始页面".to_string());
-                    break 'copies;
+        let total_sheets = sheets.len() * copies as usize;
+        let mut printed_sheets = 0usize;
+        let mut failure: Option<String> = None;
+        if opts.collate {
+            'collated: for _ in 0..copies {
+                for sheet in &sheets {
+                    if let Err(e) = print_sheet(
+                        hdc,
+                        &fonts,
+                        &layout,
+                        page,
+                        &phys,
+                        opts,
+                        total_pages,
+                        sheet,
+                        cols,
+                        rows,
+                        per_sheet,
+                    ) {
+                        failure = Some(e);
+                        break 'collated;
+                    }
+                    printed_sheets += 1;
                 }
-                draw_page(
-                    hdc,
-                    &fonts,
-                    &layout.line_h,
-                    &layout.pages[page_idx],
-                    &layout.metrics,
-                    page_idx,
-                    total_pages,
-                );
-                let ended = unsafe { EndPage(hdc) };
-                if ended <= 0 {
-                    result = Err("打印失败：页面提交失败".to_string());
-                    break 'copies;
+            }
+        } else {
+            'grouped: for sheet in &sheets {
+                for _ in 0..copies {
+                    if let Err(e) = print_sheet(
+                        hdc,
+                        &fonts,
+                        &layout,
+                        page,
+                        &phys,
+                        opts,
+                        total_pages,
+                        sheet,
+                        cols,
+                        rows,
+                        per_sheet,
+                    ) {
+                        failure = Some(e);
+                        break 'grouped;
+                    }
+                    printed_sheets += 1;
                 }
             }
         }
 
-        if result.is_ok() {
-            let ended = unsafe { EndDoc(hdc) };
-            if ended <= 0 {
-                result = Err("打印失败：打印任务提交失败".to_string());
-            }
-        } else {
+        let result: Result<usize, String> = if let Some(e) = failure {
             unsafe {
                 AbortDoc(hdc);
             }
-        }
+            Err(e)
+        } else {
+            let ended = unsafe { EndDoc(hdc) };
+            if ended <= 0 {
+                Err("打印失败：打印任务提交失败".to_string())
+            } else {
+                let _ = total_sheets;
+                Ok(printed_sheets)
+            }
+        };
 
         delete_fonts(&fonts);
         unsafe {

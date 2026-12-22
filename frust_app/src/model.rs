@@ -440,6 +440,16 @@ pub enum Tab {
     Help,
 }
 
+/// Print range radio selection in the print settings dialog.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PrintRangeMode {
+    All,
+    Current,
+    Pages,
+    Custom,
+    Selection,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Dialog {
     About,
@@ -470,6 +480,11 @@ pub enum Popup {
     LinkDialog,
     CompareLeftDoc,
     CompareRightDoc,
+    PrintPrinter,
+    PrintPaperSource,
+    PrintWhat,
+    PrintNup,
+    PrintScale,
 }
 
 impl Popup {
