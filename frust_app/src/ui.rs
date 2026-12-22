@@ -176,11 +176,11 @@ fn clear() -> Color {
     Color::from_rgba8(0, 0, 0, 0)
 }
 
-/// Menus, ribbon and dialogs use Microsoft YaHei Light (with Microsoft
-/// YaHei / Segoe UI fallbacks) for every piece of shell text.
+/// Menus, ribbon and dialogs use the Light face of Microsoft YaHei (the
+/// registered `Microsoft YaHei` family carries the 290 Light and 700 Bold
+/// faces, selected by weight).
 fn ui_font_family() -> frust::authoring::text::FontFamily {
     frust::authoring::text::FontFamily::stack([
-        "Microsoft YaHei Light",
         "Microsoft YaHei",
         "Segoe UI",
     ])
@@ -452,7 +452,7 @@ fn style_card(
         })
     };
     let weight = if level == 0 {
-        FontWeight::REGULAR
+        FontWeight::LIGHT
     } else {
         FontWeight::SEMI_BOLD
     };
@@ -2362,7 +2362,7 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
         let title = doc.title(state.lang);
         let dirty = doc.is_dirty();
         let title_view = if active || selected {
-            text(title).size(11.5).color(fg).weight(FontWeight::MEDIUM)
+            text(title).size(11.5).color(fg).weight(FontWeight::LIGHT)
         } else {
             text(title).size(11.5).color(fg)
         };
@@ -3150,9 +3150,9 @@ fn ribbon_tab_item(
         p.muted
     };
     let weight = if active {
-        FontWeight::MEDIUM
+        FontWeight::LIGHT
     } else {
-        FontWeight::REGULAR
+        FontWeight::LIGHT
     };
     let label = state.tr(tab_label);
     let em: f64 = label
@@ -3215,7 +3215,7 @@ fn ribbon_tabs(state: &State, pal: &Palette) -> AnyView<State> {
                                 text(t(lang, "文件").to_string())
                                     .size(12.5)
                                     .color(p.text)
-                                    .weight(FontWeight::MEDIUM),
+                                    .weight(FontWeight::LIGHT),
                             )),
                     ),
                 ),
@@ -3986,7 +3986,7 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
                 SizedBox(Some(44.0), Some(52.0)).child(
                     Align(
                         Alignment::CENTER,
-                        text(zoom_label).size(12.0).color(pal.text).weight(FontWeight::MEDIUM),
+                        text(zoom_label).size(12.0).color(pal.text).weight(FontWeight::LIGHT),
                     ),
                 ),
             ),
@@ -5748,6 +5748,74 @@ fn apply_custom_align(s: &mut State, block: usize, align: TextAlign) {
     doc.sync_split_from_primary();
 }
 
+fn apply_block_scale(s: &mut State, block: usize, scale: f32) {
+    let ai = s.active_index();
+    let doc = &mut s.docs[ai];
+    doc.editor.set_block_scale(block, scale);
+    doc.sync_mirror();
+    doc.sync_split_from_primary();
+}
+
+fn editor_block_scale(state: &State, block: usize) -> f32 {
+    state
+        .docs
+        .get(state.active_index())
+        .and_then(|d| d.editor.doc.blocks.get(block))
+        .map(|b| b.scale)
+        .unwrap_or(1.0)
+        .clamp(0.5, 2.5)
+}
+
+fn editor_size_row(
+    state: &State,
+    block: usize,
+    pal: &Palette,
+    prefix: &str,
+) -> AnyView<State> {
+    let lang = state.lang;
+    let hover = state.hover.clone();
+    let scale = editor_block_scale(state, block);
+    let pct = (scale * 100.0).round() as i32;
+    let minus = (scale - 0.1).clamp(0.5, 2.5);
+    let plus = (scale + 0.1).clamp(0.5, 2.5);
+    any(row()
+        .cross_axis(CrossAxisAlignment::Center)
+        .gap(6.0)
+        .child(any(text(t(lang, "大小")).size(11.5).color(pal.muted)))
+        .child(any(bar_btn(
+            "−".to_string(),
+            format!("{prefix}-scale-minus"),
+            false,
+            &hover,
+            pal,
+            move |s| apply_block_scale(s, block, minus),
+        )))
+        .child(any(
+            SizedBox(Some(42.0), None).child(
+                text(format!("{pct}%"))
+                    .size(11.5)
+                    .color(pal.text)
+                    .weight(FontWeight::LIGHT),
+            ),
+        ))
+        .child(any(bar_btn(
+            "+".to_string(),
+            format!("{prefix}-scale-plus"),
+            false,
+            &hover,
+            pal,
+            move |s| apply_block_scale(s, block, plus),
+        )))
+        .child(any(bar_btn(
+            t(lang, "重置").to_string(),
+            format!("{prefix}-scale-reset"),
+            pct == 100,
+            &hover,
+            pal,
+            move |s| apply_block_scale(s, block, 1.0),
+        ))))
+}
+
 fn editor_alignment_row(
     state: &State,
     block: usize,
@@ -5798,6 +5866,7 @@ struct MermaidPreview {
     page: Color,
     ink: Color,
     accent: Color,
+    scale: f32,
 }
 
 struct MermaidPreviewWidget {
@@ -5806,6 +5875,7 @@ struct MermaidPreviewWidget {
     page: Color,
     ink: Color,
     accent: Color,
+    scale: f32,
 }
 
 impl<State: 'static> View<State> for MermaidPreview {
@@ -5818,6 +5888,7 @@ impl<State: 'static> View<State> for MermaidPreview {
             page: self.page,
             ink: self.ink,
             accent: self.accent,
+            scale: self.scale,
         }
     }
 
@@ -5840,6 +5911,10 @@ impl<State: 'static> View<State> for MermaidPreview {
             element.page = self.page;
             element.ink = self.ink;
             element.accent = self.accent;
+            flags |= frust::authoring::ChangeFlags::PAINT;
+        }
+        if (prev.scale - self.scale).abs() > 0.001 {
+            element.scale = self.scale;
             flags |= frust::authoring::ChangeFlags::PAINT;
         }
         flags
@@ -5885,8 +5960,13 @@ impl frust::authoring::Widget for MermaidPreviewWidget {
             core(self.ink),
             core(self.accent),
         );
-        let drawn =
-            crate::mermaid::draw_preview(&mut frame, bounds, &self.code, mermaid_theme);
+        let drawn = crate::mermaid::draw_preview(
+            &mut frame,
+            bounds,
+            &self.code,
+            mermaid_theme,
+            self.scale,
+        );
         if !drawn {
             frame.fill_text(FText {
                 content: "Mermaid 语法错误".to_string(),
@@ -5900,7 +5980,10 @@ impl frust::authoring::Widget for MermaidPreviewWidget {
             });
         }
         scene.push_transform(frust::kurbo::Affine::translate((origin.x, origin.y)));
+        // Clip in the translated local coordinate space (frame coordinates).
+        scene.push_clip(frust::kurbo::Point::ZERO, size);
         frust_markdown_editor::replay_preview_frame(&frame, scene);
+        scene.pop_clip();
         scene.pop_transform();
     }
 }
@@ -5909,12 +5992,14 @@ struct FormulaPreview {
     tex: String,
     ink: Color,
     error: Color,
+    scale: f32,
 }
 
 struct FormulaPreviewWidget {
     tex: String,
     ink: Color,
     error: Color,
+    scale: f32,
 }
 
 impl<State: 'static> View<State> for FormulaPreview {
@@ -5925,6 +6010,7 @@ impl<State: 'static> View<State> for FormulaPreview {
             tex: self.tex.clone(),
             ink: self.ink,
             error: self.error,
+            scale: self.scale,
         }
     }
 
@@ -5942,6 +6028,10 @@ impl<State: 'static> View<State> for FormulaPreview {
         if prev.ink != self.ink || prev.error != self.error {
             element.ink = self.ink;
             element.error = self.error;
+            flags |= frust::authoring::ChangeFlags::PAINT;
+        }
+        if (prev.scale - self.scale).abs() > 0.001 {
+            element.scale = self.scale;
             flags |= frust::authoring::ChangeFlags::PAINT;
         }
         flags
@@ -5977,12 +6067,18 @@ impl frust::authoring::Widget for FormulaPreviewWidget {
         let mut frame =
             frust_markdown_editor::preview_frame(frust_markdown_editor::geometry::Size::new(w, h));
         let mut drawn = false;
+        let want = 21.0 * self.scale.clamp(0.5, 2.5);
         if let Some(renderer) = frust_markdown_editor::extension::inline_math_renderer()
-            && let Some(m) = renderer.measure(self.tex.trim(), 21.0)
+            && let Some(m) = renderer.measure(self.tex.trim(), want)
         {
-            let x = ((w - m.width) / 2.0).max(10.0);
-            let baseline = h / 2.0 + (m.ascent - m.descent) / 2.0;
-            renderer.draw(&mut frame, x, baseline, self.tex.trim(), 21.0, ink);
+            let fit = ((w - 20.0) / m.width.max(1.0))
+                .min((h - 16.0) / (m.ascent + m.descent).max(1.0))
+                .min(1.0)
+                .max(0.1);
+            let size = want * fit;
+            let x = ((w - m.width * fit) / 2.0).max(10.0);
+            let baseline = h / 2.0 + (m.ascent - m.descent) * fit / 2.0;
+            renderer.draw(&mut frame, x, baseline, self.tex.trim(), size, ink);
             drawn = true;
         }
         if !drawn {
@@ -5998,7 +6094,10 @@ impl frust::authoring::Widget for FormulaPreviewWidget {
             });
         }
         scene.push_transform(frust::kurbo::Affine::translate((origin.x, origin.y)));
+        // Clip in the translated local coordinate space (frame coordinates).
+        scene.push_clip(frust::kurbo::Point::ZERO, size);
         frust_markdown_editor::replay_preview_frame(&frame, scene);
+        scene.pop_clip();
         scene.pop_transform();
     }
 }
@@ -6008,10 +6107,16 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
         return any(colored_box::<State>().fill(clear()));
     };
     let lang = state.lang;
-    // Alignment (left / centre / right) applies to block formulas / diagrams;
-    // an inline `$…$` formula follows its paragraph's own alignment.
+    let block_scale = editor_block_scale(state, dialog.block);
+    // Alignment and size apply to block formulas / diagrams; an inline `$…$`
+    // formula follows its paragraph's own alignment and text size.
     let align_row = if dialog.display {
         Some(editor_alignment_row(state, dialog.block, pal, "formula"))
+    } else {
+        None
+    };
+    let size_row = if dialog.display {
+        Some(editor_size_row(state, dialog.block, pal, "formula"))
     } else {
         None
     };
@@ -6073,6 +6178,7 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
         tex: dialog.tex.clone(),
         ink: p.text,
         error: red,
+        scale: block_scale,
     };
     let preview_box = container(Padding(
         inset(0.0, 0.0, 0.0, 0.0),
@@ -6095,6 +6201,9 @@ fn formula_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
     if let Some(align_row) = align_row {
         col = col.child(any(align_row));
     }
+    if let Some(size_row) = size_row {
+        col = col.child(any(size_row));
+    }
     let col = col.child(any(hint));
 
     let panel = container(Padding(inset(20.0, 16.0, 20.0, 16.0), col))
@@ -6109,7 +6218,9 @@ fn mermaid_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
         return any(colored_box::<State>().fill(clear()));
     };
     let lang = state.lang;
+    let block_scale = editor_block_scale(state, dialog.block);
     let align_row = editor_alignment_row(state, dialog.block, pal, "mermaid");
+    let size_row = editor_size_row(state, dialog.block, pal, "mermaid");
     let p = *pal;
     let panel_w = 560.0_f64;
     let red = Color::from_rgba8(220, 38, 38, 255);
@@ -6167,6 +6278,7 @@ fn mermaid_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
         page: p.paper,
         ink: p.text,
         accent: p.accent,
+        scale: block_scale,
     };
     let preview_box = container(Padding(
         inset(0.0, 0.0, 0.0, 0.0),
@@ -6187,6 +6299,7 @@ fn mermaid_editor_layer(state: &mut State, pal: &Palette) -> AnyView<State> {
         .child(any(SizedBox(Some(panel_w - 40.0), Some(158.0)).child(input_box)))
         .child(any(preview_box))
         .child(any(align_row))
+        .child(any(size_row))
         .child(any(hint));
 
     let panel = container(Padding(inset(20.0, 16.0, 20.0, 16.0), col))
@@ -6252,7 +6365,7 @@ fn dialog_layer(state: &State, pal: &Palette, dialog: Dialog) -> AnyView<State> 
                 let bg = if hov { p.hover } else { p.panel };
                 let content = column()
                     .gap(2.0)
-                    .child(any(text(title).size(12.5).color(p.text).weight(FontWeight::MEDIUM)))
+                    .child(any(text(title).size(12.5).color(p.text).weight(FontWeight::LIGHT)))
                     .child(any(text(desc).size(11.0).color(p.muted)));
                 let view = SizedBox(Some(420.0), None).child(
                     GestureDetector(

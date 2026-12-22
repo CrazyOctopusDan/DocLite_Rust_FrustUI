@@ -52,6 +52,7 @@ struct Builder {
     superscript: u32,
     subscript: u32,
     pending_align: Option<TextAlign>,
+    pending_scale: Option<f32>,
     /// Formatting from inline HTML tags: (flag, start index in the block).
     html_open: Vec<(Flag, usize)>,
     /// Per character of the current block: flags provided by HTML tags.
@@ -90,13 +91,17 @@ impl Builder {
         self.current.as_ref().map(Block::len).unwrap_or(0)
     }
 
-    /// A fresh block that also receives a pending `<!-- align:x -->` marker.
+    /// A fresh block that also receives pending `<!-- align:x -->` /
+    /// `<!-- scale:n -->` markers.
     fn new_block(&mut self, leaf: Leaf) -> Block {
         let mut block = Block::new(self.containers.clone(), leaf);
         let pending = self.pending_align.take();
         if let Some(align) = pending {
             block.align = align;
             block.align_explicit = true;
+        }
+        if let Some(scale) = self.pending_scale.take() {
+            block.scale = scale;
         }
         block
     }
@@ -247,11 +252,16 @@ impl Builder {
             return;
         };
 
-        // `<!-- align:center -->` marks the alignment of the next block
-        // (DocLite 0.47 serialisation).
+        // `<!-- align:center -->` / `<!-- scale:120 -->` mark the next block
+        // (DocLite 0.47+ serialisation).
         if block.leaf == Leaf::Html {
-            if let Some(align) = align_marker(&block.text()) {
-                self.pending_align = Some(align);
+            if let Some((align, scale)) = block_markers(&block.text()) {
+                if let Some(align) = align {
+                    self.pending_align = Some(align);
+                }
+                if let Some(scale) = scale {
+                    self.pending_scale = Some(scale);
+                }
                 self.html_bits.clear();
                 return;
             }
@@ -542,9 +552,45 @@ impl Builder {
     }
 }
 
+/// Recognises the `<!-- scale:120 -->` block marker (percent, 50–250).
+fn scale_marker(line: &str) -> Option<f32> {
+    let text = line.trim();
+    let inner = text.strip_prefix("<!--")?.strip_suffix("-->")?;
+    let lower = inner.trim().to_ascii_lowercase();
+    let value = lower.strip_prefix("scale")?.trim_start().strip_prefix(':')?.trim();
+    let value = value.strip_suffix('%').unwrap_or(value).trim();
+    let pct: f32 = value.parse().ok()?;
+    (50.0..=250.0).contains(&pct).then(|| pct / 100.0)
+}
+
+/// Parses one or more DocLite block metadata markers in an HTML block.
+fn block_markers(text: &str) -> Option<(Option<TextAlign>, Option<f32>)> {
+    let mut align = None;
+    let mut scale = None;
+    let mut seen = false;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(value) = align_marker(line) {
+            align = Some(value);
+            seen = true;
+        } else if let Some(value) = scale_marker(line) {
+            scale = Some(value);
+            seen = true;
+        } else {
+            return None;
+        }
+    }
+    seen.then_some((align, scale))
+}
+
 /// Recognises the `<!-- align:center -->` block marker used by DocLite 0.47.
 fn align_marker(text: &str) -> Option<TextAlign> {
     let text = text.trim();
+    if text.lines().count() > 1 {
+        return None;
+    }
     let inner = text.strip_prefix("<!--")?.strip_suffix("-->")?;
     let lower = inner.trim().to_ascii_lowercase();
     let rest = lower.strip_prefix("align")?.trim_start();
@@ -909,6 +955,7 @@ pub fn parse_with(source: &str, features: Features) -> Document {
             Event::Rule => {
                 builder.flush();
                 builder.pending_align = None;
+                builder.pending_scale = None;
                 builder
                     .blocks
                     .push(Block::new(builder.containers.clone(), Leaf::Rule));

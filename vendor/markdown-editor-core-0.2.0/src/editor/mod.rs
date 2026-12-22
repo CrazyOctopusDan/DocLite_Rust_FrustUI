@@ -1191,6 +1191,7 @@ impl EditorCore {
         let mut hasher = DefaultHasher::new();
         Arc::as_ptr(renderer).cast::<()>().hash(&mut hasher);
         block.info.hash(&mut hasher);
+        block.scale.to_bits().hash(&mut hasher);
         code.hash(&mut hasher);
         for value in [width, max_height, self.zoom] {
             value.to_bits().hash(&mut hasher);
@@ -1207,6 +1208,7 @@ impl EditorCore {
             width,
             max_height,
             zoom: self.zoom,
+            scale: block.scale,
             style: &self.style,
         });
         let mut cache = self.render_cache.borrow_mut();
@@ -1232,6 +1234,7 @@ impl EditorCore {
             width: available.width,
             max_height: available.height,
             zoom: self.zoom,
+            scale: block.scale,
             style: &self.style,
         };
         renderer.draw(frame, bounds, &request);

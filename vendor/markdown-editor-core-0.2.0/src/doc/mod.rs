@@ -300,6 +300,9 @@ pub struct Block {
     /// Whether the alignment came from an explicit `<!-- align:... -->`
     /// marker, rather than the block's default.
     pub align_explicit: bool,
+    /// Display scale of a rendered formula / Mermaid block (1.0 = 100 %),
+    /// persisted as a `<!-- scale:... -->` marker before the block.
+    pub scale: f32,
 }
 
 impl Block {
@@ -312,6 +315,7 @@ impl Block {
             info: None,
             align: TextAlign::Left,
             align_explicit: false,
+            scale: 1.0,
         }
     }
 
@@ -684,6 +688,7 @@ impl Document {
             TextAlign::Left
         };
         let align_explicit = old.align_explicit;
+        let scale = if leaf == Leaf::Code { old.scale } else { 1.0 };
         let mut containers = old.containers.clone();
         let item_depth = containers
             .iter()
@@ -712,6 +717,7 @@ impl Document {
                 info,
                 align,
                 align_explicit,
+                scale,
             },
         );
 

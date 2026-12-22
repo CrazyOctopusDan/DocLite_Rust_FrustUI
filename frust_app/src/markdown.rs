@@ -149,6 +149,8 @@ impl BlockKind {
 pub struct Block {
     pub kind: BlockKind,
     pub align: Align,
+    /// Display scale of math / Mermaid blocks (1.0 = 100 %).
+    pub scale: f32,
     pub src_start: usize,
     pub src_end: usize,
 }
@@ -524,6 +526,7 @@ fn parse_meta_comment(
     Option<TableStyle>,
     Option<Align>,
     Option<TableWidth>,
+    Option<f32>,
 )> {
     let t = line.trim();
     if !t.starts_with("<!--") {
@@ -539,7 +542,20 @@ fn parse_meta_comment(
             "left" => Some(Align::Left),
             _ => None,
         };
-        return Some((align, None, None, None));
+        return align.map(|a| (Some(a), None, None, None, None));
+    }
+    if let Some(rest) = lower.strip_prefix("<!-- scale:") {
+        let value = rest
+            .trim_end_matches("-->")
+            .trim()
+            .trim_end_matches('%')
+            .trim();
+        if let Ok(pct) = value.parse::<f32>()
+            && (50.0..=250.0).contains(&pct)
+        {
+            return Some((None, None, None, None, Some(pct / 100.0)));
+        }
+        return None;
     }
     if let Some(rest) = lower.strip_prefix("<!-- doclite-table:") {
         let value = rest.trim_end_matches("-->").trim();
@@ -573,7 +589,7 @@ fn parse_meta_comment(
                 };
             }
         }
-        return Some((None, style, align, width));
+        return Some((None, style, align, width, None));
     }
     None
 }
@@ -596,6 +612,7 @@ pub fn parse(source: &str) -> Document {
     let mut blocks: Vec<Block> = Vec::new();
     let mut i = 0usize;
     let mut pending_align = Align::Left;
+    let mut pending_scale = 1.0_f32;
     let mut pending_style = TableStyle::Grid;
     let mut pending_table_align = Align::Left;
     let mut pending_table_width = TableWidth::Full;
@@ -610,9 +627,12 @@ pub fn parse(source: &str) -> Document {
         }
 
         if trimmed.starts_with("<!--") {
-            if let Some((align, style, talign, twidth)) = parse_meta_comment(line) {
+            if let Some((align, style, talign, twidth, scale)) = parse_meta_comment(line) {
                 if let Some(a) = align {
                     pending_align = a;
+                }
+                if let Some(s) = scale {
+                    pending_scale = s;
                 }
                 if let Some(s) = style {
                     pending_style = s;
@@ -656,6 +676,7 @@ pub fn parse(source: &str) -> Document {
                 blocks.push(Block {
                     kind: BlockKind::Mermaid { code: text },
                     align: Align::Left,
+                    scale: pending_scale,
                     src_start: start,
                     src_end: i,
                 });
@@ -663,10 +684,12 @@ pub fn parse(source: &str) -> Document {
                 blocks.push(Block {
                     kind: BlockKind::Code { lang, text },
                     align: Align::Left,
+                    scale: 1.0,
                     src_start: start,
                     src_end: i,
                 });
             }
+            pending_scale = 1.0;
             continue;
         }
 
@@ -700,9 +723,11 @@ pub fn parse(source: &str) -> Document {
                     display: true,
                 },
                 align: Align::Left,
+                scale: pending_scale,
                 src_start: start,
                 src_end: i,
             });
+            pending_scale = 1.0;
             continue;
         }
 
@@ -720,10 +745,12 @@ pub fn parse(source: &str) -> Document {
                             runs: parse_inline(text),
                         },
                         align: pending_align,
+                        scale: 1.0,
                         src_start: start,
                         src_end: start + 1,
                     });
                     pending_align = Align::Left;
+                    pending_scale = 1.0;
                     i += 1;
                     continue;
                 }
@@ -736,9 +763,11 @@ pub fn parse(source: &str) -> Document {
             blocks.push(Block {
                 kind: BlockKind::Rule,
                 align: Align::Left,
+                scale: 1.0,
                 src_start: start,
                 src_end: start + 1,
             });
+            pending_scale = 1.0;
             i += 1;
             continue;
         }
@@ -764,10 +793,12 @@ pub fn parse(source: &str) -> Document {
                     runs: parse_inline(&text_lines.join("\n")),
                 },
                 align: pending_align,
+                scale: 1.0,
                 src_start: start,
                 src_end: i,
             });
             pending_align = Align::Left;
+            pending_scale = 1.0;
             continue;
         }
 
@@ -820,10 +851,12 @@ pub fn parse(source: &str) -> Document {
                         width: pending_table_width,
                     }),
                     align: pending_align,
+                    scale: 1.0,
                     src_start: start,
                     src_end: i,
                 });
                 pending_align = Align::Left;
+                pending_scale = 1.0;
                 pending_style = TableStyle::Grid;
                 pending_table_align = Align::Left;
                 pending_table_width = TableWidth::Full;
@@ -914,10 +947,12 @@ pub fn parse(source: &str) -> Document {
                     items,
                 },
                 align: pending_align,
+                scale: 1.0,
                 src_start: start,
                 src_end: i,
             });
             pending_align = Align::Left;
+            pending_scale = 1.0;
             continue;
         }
 
@@ -932,10 +967,12 @@ pub fn parse(source: &str) -> Document {
                         blocks.push(Block {
                             kind: BlockKind::Image { src, alt },
                             align: pending_align,
+                            scale: 1.0,
                             src_start: start,
                             src_end: start + 1,
                         });
                         pending_align = Align::Left;
+                        pending_scale = 1.0;
                         i += 1;
                         continue;
                     }
@@ -975,10 +1012,12 @@ pub fn parse(source: &str) -> Document {
                 runs: parse_inline(&text),
             },
             align: pending_align,
+            scale: 1.0,
             src_start: start,
             src_end: i,
         });
         pending_align = Align::Left;
+        pending_scale = 1.0;
     }
 
     Document { blocks, source }

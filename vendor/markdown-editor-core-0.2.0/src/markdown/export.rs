@@ -316,9 +316,16 @@ fn block_lines(block: &Block) -> Option<String> {
             let text = block.text();
             let info = block.info.as_deref().unwrap_or("");
             let custom = if block.is_render_only_block() {
-                custom_align_prefix(block)
+                let mut prefix = custom_align_prefix(block).to_string();
+                if (block.scale - 1.0).abs() > 0.001 {
+                    prefix.push_str(&format!(
+                        "<!-- scale:{} -->\n",
+                        (block.scale * 100.0).round() as i32
+                    ));
+                }
+                prefix
             } else {
-                ""
+                String::new()
             };
             if info.trim() == "math display" {
                 return Some(format!("{custom}$$\n{text}\n$$"));

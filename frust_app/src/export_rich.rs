@@ -408,8 +408,10 @@ fn renderer_figure(
     language: &str,
     code: &str,
     content_w: f32,
+    scale: f32,
 ) -> Option<Figure> {
     let style = style_light();
+    let scale = scale.clamp(0.5, 2.5);
     let request = RenderRequest {
         language,
         info: language,
@@ -417,6 +419,7 @@ fn renderer_figure(
         width: content_w.max(80.0),
         max_height: 100_000.0,
         zoom: 1.0,
+        scale,
         style: &style,
     };
     let size = renderer.measure(&request)?;
@@ -436,18 +439,26 @@ fn renderer_figure(
         height: size.height,
         ops,
         svg,
-        cache_key: format!("{language}\u{1}{code}"),
+        cache_key: format!("{language}\u{1}{code}\u{1}{scale:.3}"),
     })
 }
 
-fn figure_for_block(block: &BlockKind, content_w: f32) -> Option<Figure> {
+fn figure_for_block(block: &BlockKind, scale: f32, content_w: f32) -> Option<Figure> {
     match block {
-        BlockKind::Math { latex, .. } => {
-            renderer_figure(&FormulaRenderer::new(), "math", latex.trim(), content_w)
-        }
-        BlockKind::Mermaid { code } => {
-            renderer_figure(&MermaidRenderer::export(), "mermaid", code, content_w)
-        }
+        BlockKind::Math { latex, .. } => renderer_figure(
+            &FormulaRenderer::new(),
+            "math",
+            latex.trim(),
+            content_w,
+            scale,
+        ),
+        BlockKind::Mermaid { code } => renderer_figure(
+            &MermaidRenderer::export(),
+            "mermaid",
+            code,
+            content_w,
+            scale,
+        ),
         BlockKind::Code { lang, text } => {
             let first = lang
                 .split_whitespace()
@@ -455,9 +466,9 @@ fn figure_for_block(block: &BlockKind, content_w: f32) -> Option<Figure> {
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if matches!(first.as_str(), "math" | "latex" | "formula") {
-                renderer_figure(&FormulaRenderer::new(), "math", text, content_w)
+                renderer_figure(&FormulaRenderer::new(), "math", text, content_w, scale)
             } else if first == "mermaid" {
-                renderer_figure(&MermaidRenderer::new(), "mermaid", text, content_w)
+                renderer_figure(&MermaidRenderer::new(), "mermaid", text, content_w, scale)
             } else {
                 None
             }
@@ -1406,7 +1417,7 @@ fn html_blocks(doc: &Document, base_dir: Option<&Path>, content_w: f32) -> Strin
                 }
             }
             other => {
-                if let Some(fig) = figure_for_block(other, content_w) {
+                if let Some(fig) = figure_for_block(other, block.scale, content_w) {
                     out.push_str(&format!("<div class=\"figure\">{}</div>\n", fig.svg));
                 } else {
                     match other {
@@ -1854,11 +1865,11 @@ impl<'a> DocxBuilder<'a> {
         out
     }
 
-    fn figure_asset(&mut self, block: &BlockKind) -> Option<(String, f32, f32)> {
+    fn figure_asset(&mut self, block: &BlockKind, scale: f32) -> Option<(String, f32, f32)> {
         let key = match block {
-            BlockKind::Math { latex, .. } => format!("math\u{1}{latex}"),
-            BlockKind::Mermaid { code } => format!("mermaid\u{1}{code}"),
-            BlockKind::Code { lang, text } => format!("{lang}\u{1}{text}"),
+            BlockKind::Math { latex, .. } => format!("math\u{1}{latex}\u{1}{scale:.3}"),
+            BlockKind::Mermaid { code } => format!("mermaid\u{1}{code}\u{1}{scale:.3}"),
+            BlockKind::Code { lang, text } => format!("{lang}\u{1}{text}\u{1}{scale:.3}"),
             _ => return None,
         };
         if let Some(hit) = self.figure_cache.get(&key).cloned() {
@@ -1866,7 +1877,7 @@ impl<'a> DocxBuilder<'a> {
             let rel = self.add_media(png, "png");
             return Some((rel, w, h));
         }
-        let fig = figure_for_block(block, self.content_w)?;
+        let fig = figure_for_block(block, scale, self.content_w)?;
         let rendered = figure_png(&fig).map(|png| (png, fig.width, fig.height));
         self.figure_cache.insert(key, rendered.clone());
         let (png, w, h) = rendered?;
@@ -1874,8 +1885,8 @@ impl<'a> DocxBuilder<'a> {
         Some((rel, w, h))
     }
 
-    fn figure_paragraph(&mut self, block: &BlockKind) -> Option<String> {
-        let (rel, w, h) = self.figure_asset(block)?;
+    fn figure_paragraph(&mut self, block: &Block) -> Option<String> {
+        let (rel, w, h) = self.figure_asset(&block.kind, block.scale)?;
         let drawing = self.image_xml(&rel, w, h, 0.0);
         Some(format!(
             "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"{}\" w:line=\"240\" w:lineRule=\"auto\"/><w:jc w:val=\"center\"/></w:pPr>{drawing}</w:p>",
@@ -2045,13 +2056,13 @@ impl<'a> DocxBuilder<'a> {
             ),
             BlockKind::Image { src, alt } => self.image_paragraph(src, alt, align),
             BlockKind::Math { .. } | BlockKind::Mermaid { .. } => {
-                if let Some(p) = self.figure_paragraph(&block.kind) {
+                if let Some(p) = self.figure_paragraph(block) {
                     return p;
                 }
                 fallback_paragraph(&block.kind)
             }
             BlockKind::Code { lang, text } => {
-                if let Some(p) = self.figure_paragraph(&block.kind) {
+                if let Some(p) = self.figure_paragraph(block) {
                     return p;
                 }
                 let _ = lang;
@@ -2357,25 +2368,25 @@ impl<'a> RtfBuilder<'a> {
         out
     }
 
-    fn figure_pict(&mut self, block: &BlockKind) -> Option<(Vec<u8>, u32, u32, f32, f32)> {
+    fn figure_pict(&mut self, block: &BlockKind, scale: f32) -> Option<(Vec<u8>, u32, u32, f32, f32)> {
         let key = match block {
-            BlockKind::Math { latex, .. } => format!("math\u{1}{latex}"),
-            BlockKind::Mermaid { code } => format!("mermaid\u{1}{code}"),
-            BlockKind::Code { lang, text } => format!("{lang}\u{1}{text}"),
+            BlockKind::Math { latex, .. } => format!("math\u{1}{latex}\u{1}{scale:.3}"),
+            BlockKind::Mermaid { code } => format!("mermaid\u{1}{code}\u{1}{scale:.3}"),
+            BlockKind::Code { lang, text } => format!("{lang}\u{1}{text}\u{1}{scale:.3}"),
             _ => return None,
         };
         if let Some(hit) = self.figure_png_cache.get(&key) {
             return hit.as_ref().map(|(png, w, h)| (png.clone(), 0, 0, *w, *h));
         }
-        let fig = figure_for_block(block, self.content_w)?;
+        let fig = figure_for_block(block, scale, self.content_w)?;
         let rendered = figure_png(&fig).map(|png| (png, fig.width, fig.height));
         self.figure_png_cache.insert(key, rendered.clone());
         let (png, w, h) = rendered?;
         Some((png, 0, 0, w, h))
     }
 
-    fn figure_block(&mut self, block: &BlockKind) -> Option<String> {
-        let (png, _, _, w, h) = self.figure_pict(block)?;
+    fn figure_block(&mut self, block: &Block) -> Option<String> {
+        let (png, _, _, w, h) = self.figure_pict(&block.kind, block.scale)?;
         let goal_w = tw(w);
         let goal_h = tw(h);
         let mut hex = String::with_capacity(png.len() * 2);
@@ -2566,13 +2577,13 @@ impl<'a> RtfBuilder<'a> {
                 }
             }
             BlockKind::Math { .. } | BlockKind::Mermaid { .. } => {
-                if let Some(rtf) = self.figure_block(&block.kind) {
+                if let Some(rtf) = self.figure_block(block) {
                     return rtf;
                 }
                 fallback_rtf(&block.kind)
             }
             BlockKind::Code { lang, text } => {
-                if let Some(rtf) = self.figure_block(&block.kind) {
+                if let Some(rtf) = self.figure_block(block) {
                     return rtf;
                 }
                 let body = self.rtf_code_runs(lang, text);

@@ -76,6 +76,8 @@ pub struct RenderRequest<'a> {
     pub max_height: f32,
     /// Zoom factor (1.0 = 100 %). Scale fixed sizes with it.
     pub zoom: f32,
+    /// Per-block display scale from a `<!-- scale:... -->` marker (1.0 = 100 %).
+    pub scale: f32,
     /// The editor style: colours and font sizes.
     pub style: &'a EditorStyle,
 }

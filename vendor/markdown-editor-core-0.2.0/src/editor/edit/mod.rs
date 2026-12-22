@@ -783,6 +783,22 @@ impl EditorCore {
         self.touch();
     }
 
+    /// Changes the display scale (1.0 = 100 %) of a rendered formula /
+    /// Mermaid block (used by the size row of the popup editor).
+    pub fn set_block_scale(&mut self, block: usize, scale: f32) {
+        if self.read_only || block >= self.doc.blocks.len() {
+            return;
+        }
+        let scale = scale.clamp(0.5, 2.5);
+        let b = &self.doc.blocks[block];
+        if !b.is_render_only_block() || (b.scale - scale).abs() < 0.001 {
+            return;
+        }
+        self.begin_edit(EditKind::Other);
+        self.doc.blocks[block].scale = scale;
+        let _ = self.after_edit();
+    }
+
     /// Changes the alignment of a rendered formula / Mermaid block (used by
     /// the alignment row of the popup editor).
     pub fn set_block_align(&mut self, block: usize, align: TextAlign) {

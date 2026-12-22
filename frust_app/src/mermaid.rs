@@ -207,7 +207,7 @@ impl MermaidRenderer {
     }
 
     fn scale_for(bounds: &MRect, request: &RenderRequest<'_>) -> f32 {
-        let zoom = request.zoom.max(0.05);
+        let zoom = request.zoom.max(0.05) * request.scale.clamp(0.5, 2.5);
         let fit = if request.width.is_finite() && request.width > 0.0 {
             request.width / bounds.width
         } else {
@@ -519,6 +519,7 @@ pub fn draw_preview(
     bounds: Rectangle,
     code: &str,
     spec: MermaidThemeSpec,
+    scale: f32,
 ) -> bool {
     let trimmed = code.trim();
     let Some(scene) = render_scene_themed(trimmed, spec) else {
@@ -528,10 +529,11 @@ pub fn draw_preview(
     if !(b.width > 0.0 && b.height > 0.0) {
         return false;
     }
-    let s = (bounds.width / b.width)
+    let fit = (bounds.width / b.width)
         .min(bounds.height / b.height)
         .min(1.0)
         .max(0.05);
+    let s = (fit * scale.clamp(0.5, 2.5)).clamp(0.05, 4.0);
     frame.with_save(|f| {
         f.translate(Vector {
             x: bounds.x - b.x * s + (bounds.width - b.width * s) / 2.0,

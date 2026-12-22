@@ -50,7 +50,7 @@ pub enum CompareSide {
     Render,
 }
 
-pub const APP_VERSION: &str = "0.52.1-f";
+pub const APP_VERSION: &str = "0.53.0-f";
 
 pub const SAMPLE_DOC: &str = r#"
 # 欢迎使用小文 Doc Lite
@@ -1225,7 +1225,6 @@ impl State {
         // Microsoft YaHei / Segoe UI as fallbacks, independent of theme
         // brightness.
         let family = frust::authoring::text::FontFamily::stack([
-            "Microsoft YaHei Light",
             "Microsoft YaHei",
             "Segoe UI",
         ]);
@@ -1234,6 +1233,11 @@ impl State {
             macro_rules! set_ui_family {
                 ($($field:ident),* $(,)?) => {
                     $(ts.$field.family = family.clone();)*
+                };
+            }
+            macro_rules! set_ui_light {
+                ($($field:ident),* $(,)?) => {
+                    $(ts.$field.weight = frust::authoring::text::FontWeight::LIGHT;)*
                 };
             }
             set_ui_family!(
@@ -1267,6 +1271,25 @@ impl State {
                 label_large_emphasized,
                 label_medium_emphasized,
                 label_small_emphasized,
+            );
+            // Non-emphasized shell text uses the Light face (300), so every
+            // un-bolded label/input renders with Microsoft YaHei Light.
+            set_ui_light!(
+                display_large,
+                display_medium,
+                display_small,
+                headline_large,
+                headline_medium,
+                headline_small,
+                title_large,
+                title_medium,
+                title_small,
+                body_large,
+                body_medium,
+                body_small,
+                label_large,
+                label_medium,
+                label_small,
             );
         }
         frust::set_app_theme(theme);

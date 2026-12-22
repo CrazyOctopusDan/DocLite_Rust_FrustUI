@@ -67,7 +67,7 @@ impl BlockRenderer for FormulaRenderer {
     }
 
     fn measure(&self, request: &RenderRequest<'_>) -> Option<Size> {
-        let z = request.zoom.max(0.1);
+        let z = request.zoom.max(0.1) * request.scale.clamp(0.5, 2.5);
         match &*self.parsed(request.code) {
             Err(()) => Some(crate::renderers::error_card_size(request, 12.0)),
             Ok(node) => {
@@ -87,7 +87,7 @@ impl BlockRenderer for FormulaRenderer {
     }
 
     fn draw(&self, frame: &mut Frame, bounds: Rectangle, request: &RenderRequest<'_>) {
-        let z = request.zoom.max(0.1);
+        let z = request.zoom.max(0.1) * request.scale.clamp(0.5, 2.5);
         let node = match &*self.parsed(request.code) {
             Err(()) => {
                 crate::renderers::draw_error_card(
