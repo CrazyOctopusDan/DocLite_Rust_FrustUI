@@ -158,6 +158,9 @@ struct SceneKey {
 /// `BlockRenderer` that turns ```` ```mermaid ```` blocks into diagrams.
 pub struct MermaidRenderer {
     cache: Mutex<HashMap<SceneKey, Option<Arc<Scene>>>>,
+    /// Export mode: omit page-coloured background rectangles (edge-label
+    /// backings and similar) so the exported figure is truly transparent.
+    hide_page_background: bool,
 }
 
 impl Default for MermaidRenderer {
@@ -170,6 +173,16 @@ impl MermaidRenderer {
     pub fn new() -> Self {
         Self {
             cache: Mutex::new(HashMap::new()),
+            hide_page_background: false,
+        }
+    }
+
+    /// Renderer used by rich exports (HTML/DOCX/RTF): page-coloured label
+    /// backings are skipped while node fills and strokes stay intact.
+    pub fn export() -> Self {
+        Self {
+            cache: Mutex::new(HashMap::new()),
+            hide_page_background: true,
         }
     }
 
@@ -429,7 +442,7 @@ fn draw_shape(frame: &mut Frame, element: &SceneElement) {
     }
 }
 
-fn draw_scene(frame: &mut Frame, scene: &Scene) {
+fn draw_scene(frame: &mut Frame, scene: &Scene, hide_page_background: Option<MColor>) {
     let mut shapes: HashMap<SemanticId, (MRect, SemanticRole)> = HashMap::new();
     let mut label_counts: HashMap<SemanticId, usize> = HashMap::new();
     for element in &scene.elements {
@@ -440,6 +453,16 @@ fn draw_scene(frame: &mut Frame, scene: &Scene) {
         }
     }
     for element in &scene.elements {
+        if let Some(page_bg) = hide_page_background
+            && element.id.role == SemanticRole::Background
+            && let Primitive::Rect(rect) = &element.primitive
+            && let Some(fill) = rect.paint.fill
+            && fill.r == page_bg.r
+            && fill.g == page_bg.g
+            && fill.b == page_bg.b
+        {
+            continue;
+        }
         if let Primitive::Text(t) = &element.primitive {
             let single_label = label_counts
                 .get(&element.id.semantic)
@@ -515,7 +538,7 @@ pub fn draw_preview(
             y: bounds.y - b.y * s + (bounds.height - b.height * s) / 2.0,
         });
         f.scale(s);
-        draw_scene(f, &scene);
+        draw_scene(f, &scene, None);
     });
     true
 }
@@ -570,7 +593,8 @@ impl BlockRenderer for MermaidRenderer {
                 y: bounds.y - b.y * s,
             });
             f.scale(s);
-            draw_scene(f, &scene);
+            let hide_bg = self.hide_page_background.then(|| spec.theme().background);
+            draw_scene(f, &scene, hide_bg);
         });
     }
 }

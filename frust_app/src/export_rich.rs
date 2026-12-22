@@ -446,7 +446,7 @@ fn figure_for_block(block: &BlockKind, content_w: f32) -> Option<Figure> {
             renderer_figure(&FormulaRenderer::new(), "math", latex.trim(), content_w)
         }
         BlockKind::Mermaid { code } => {
-            renderer_figure(&MermaidRenderer::new(), "mermaid", code, content_w)
+            renderer_figure(&MermaidRenderer::export(), "mermaid", code, content_w)
         }
         BlockKind::Code { lang, text } => {
             let first = lang

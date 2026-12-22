@@ -503,7 +503,7 @@ fn table_separator_aligns(line: &str) -> Option<Vec<Align>> {
             return None;
         }
         let core = c.trim_matches(':');
-        if core.is_empty() || !core.chars().all(|ch| ch == '-') || core.len() < 3 {
+        if core.is_empty() || !core.chars().all(|ch| ch == '-') {
             return None;
         }
         let left = c.starts_with(':');
