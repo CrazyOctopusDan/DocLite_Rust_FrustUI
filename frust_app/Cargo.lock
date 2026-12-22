@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "doclite"
-version = "0.50.0-f"
+version = "0.50.1-f"
 dependencies = [
  "frust-markdown-editor",
  "frust-ui",

@@ -208,6 +208,7 @@ fn filler(color: Color) -> AnyView<State> {
 
 fn hover_wrap(view: AnyView<State>, key: String) -> AnyView<State> {
     let enter = key.clone();
+    let hover = key.clone();
     let exit = key;
     any(
         mouse_region(view)
@@ -215,6 +216,17 @@ fn hover_wrap(view: AnyView<State>, key: String) -> AnyView<State> {
             .on_enter(move |s: &mut State| {
                 if s.hover.as_deref() != Some(enter.as_str()) {
                     s.hover = Some(enter.clone());
+                }
+            })
+            // Overlay-hosted items (file/lang/paste menus) do not receive a normal
+            // top-level hover pass in FrustUI 0.6.8, so a region that was already
+            // entered never re-fires `on_enter` when the pointer moves back up over
+            // it. Re-assert the hovered key on every move inside the region; the
+            // repaint requests the rebuild that paints the new highlight.
+            .on_hover(move |s: &mut State, _| {
+                if s.hover.as_deref() != Some(hover.as_str()) {
+                    s.hover = Some(hover.clone());
+                    frust::request_repaint();
                 }
             })
             .on_exit(move |s: &mut State| {
