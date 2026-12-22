@@ -1755,54 +1755,366 @@ fn close_button(pal: &Palette, hover: &Option<String>) -> AnyView<State> {
     hover_wrap(any(view), "win-close".into())
 }
 
+enum TabStripAction {
+    Click { index: usize, ctrl: bool },
+    Close(usize),
+    Reorder { from: usize, to: usize },
+}
+
+struct TabStripPress {
+    index: usize,
+    start_x: f64,
+    on_close: bool,
+    dragging: bool,
+}
+
+/// Horizontal document-tab strip: lays out the tab visuals followed by the
+/// `＋`/`▾` actions, shifts the tab border down 1 px, and handles plain click,
+/// Ctrl-click multi-select, close click and live drag-to-reorder.
+struct DocTabStrip<State: 'static> {
+    tabs: Vec<AnyView<State>>,
+    actions: AnyView<State>,
+    on_action: frust::authoring::TypedArgCallback<State, TabStripAction>,
+}
+
+struct DocTabStripWidget {
+    tabs: Vec<frust::authoring::ChildPod>,
+    actions: frust::authoring::ChildPod,
+    on_action: frust::authoring::ErasedArgCallback<TabStripAction>,
+    tab_rects: Vec<frust::kurbo::Rect>,
+    close_rects: Vec<frust::kurbo::Rect>,
+    actions_rect: frust::kurbo::Rect,
+    press: Option<TabStripPress>,
+    drag_index: Option<usize>,
+}
+
+impl DocTabStripWidget {
+    fn tab_at(&self, pos: frust::kurbo::Point) -> Option<usize> {
+        self.tab_rects.iter().position(|r| {
+            pos.x >= r.x0 && pos.x <= r.x1 && pos.y >= r.y0 && pos.y <= r.y1
+        })
+    }
+
+    fn drop_index(&self, x: f64) -> usize {
+        for (i, r) in self.tab_rects.iter().enumerate() {
+            if x < r.x1 {
+                return i;
+            }
+        }
+        self.tab_rects.len().saturating_sub(1)
+    }
+}
+
+impl<State: 'static> frust::View<State> for DocTabStrip<State> {
+    type Element = DocTabStripWidget;
+
+    fn build(&self, ctx: &mut frust::authoring::BuildCtx<'_>) -> DocTabStripWidget {
+        DocTabStripWidget {
+            tabs: self
+                .tabs
+                .iter()
+                .map(|v| frust::authoring::build_child(v, ctx))
+                .collect(),
+            actions: frust::authoring::build_child(&self.actions, ctx),
+            on_action: frust::authoring::erase_callback_arg(&self.on_action),
+            tab_rects: Vec::new(),
+            close_rects: Vec::new(),
+            actions_rect: frust::kurbo::Rect::ZERO,
+            press: None,
+            drag_index: None,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut DocTabStripWidget,
+        ctx: &mut frust::authoring::BuildCtx<'_>,
+    ) -> frust::authoring::ChangeFlags {
+        let mut flags = frust::authoring::ChangeFlags::NONE;
+        let common = prev.tabs.len().min(self.tabs.len());
+        for i in 0..common {
+            flags |= frust::authoring::rebuild_child(
+                &prev.tabs[i],
+                &self.tabs[i],
+                &mut element.tabs[i],
+                ctx,
+            );
+        }
+        if self.tabs.len() > prev.tabs.len() {
+            for v in &self.tabs[prev.tabs.len()..] {
+                element.tabs.push(frust::authoring::build_child(v, ctx));
+            }
+            flags |= frust::authoring::ChangeFlags::LAYOUT | frust::authoring::ChangeFlags::PAINT;
+        } else if self.tabs.len() < prev.tabs.len() {
+            for i in (self.tabs.len()..prev.tabs.len()).rev() {
+                let mut pod = element.tabs.pop().unwrap();
+                frust::authoring::teardown_child(&prev.tabs[i], &mut pod, ctx);
+            }
+            flags |= frust::authoring::ChangeFlags::LAYOUT | frust::authoring::ChangeFlags::PAINT;
+        }
+        element.on_action = frust::authoring::erase_callback_arg(&self.on_action);
+        flags
+            | frust::authoring::rebuild_child(&prev.actions, &self.actions, &mut element.actions, ctx)
+    }
+
+    fn teardown(&self, element: &mut DocTabStripWidget, ctx: &mut frust::authoring::BuildCtx<'_>) {
+        for (v, pod) in self.tabs.iter().zip(element.tabs.iter_mut()) {
+            frust::authoring::teardown_child(v, pod, ctx);
+        }
+        frust::authoring::teardown_child(&self.actions, &mut element.actions, ctx);
+    }
+}
+
+impl frust::authoring::Widget for DocTabStripWidget {
+    fn layout(
+        &mut self,
+        ctx: &mut frust::authoring::LayoutCtx,
+        bc: &frust::authoring::BoxConstraints,
+    ) -> frust::kurbo::Size {
+        use frust::kurbo::{Point, Rect, Size};
+        const TAB_H: f64 = 31.0;
+        const TAB_GAP: f64 = 2.0;
+        // Move the tab frame down 1 px (border shifts down, still 31 px tall).
+        const TAB_TOP: f64 = 1.0;
+        let child_bc = frust::authoring::BoxConstraints::loose(Size::new(f64::INFINITY, TAB_H));
+        self.tab_rects.clear();
+        self.close_rects.clear();
+        let mut x = 0.0;
+        for pod in self.tabs.iter_mut() {
+            let size = pod.layout_child(ctx, &child_bc);
+            let w = size.width;
+            let rect = Rect::new(x, TAB_TOP, x + w, TAB_TOP + TAB_H);
+            pod.set_origin(Point::new(x, TAB_TOP));
+            self.tab_rects.push(rect);
+            // Close control: 16×16, 8 px from the right edge, vertically at
+            // the same offset as the row content (tab top + 17 px centre).
+            let close_right = rect.x1 - 8.0;
+            let close_top = rect.y0 + 9.0;
+            self.close_rects.push(Rect::new(
+                close_right - 16.0,
+                close_top,
+                close_right,
+                close_top + 16.0,
+            ));
+            x += w + TAB_GAP;
+        }
+        let act_size = self.actions.layout_child(ctx, &child_bc);
+        let act_y = ((TAB_H - act_size.height) * 0.5).max(0.0);
+        self.actions.set_origin(Point::new(x, act_y));
+        self.actions_rect = Rect::new(x, act_y, x + act_size.width, act_y + act_size.height);
+        let desired = x + act_size.width;
+        bc.constrain(Size::new(desired, TAB_H))
+    }
+
+    fn paint(
+        &mut self,
+        ctx: &mut frust::authoring::PaintCtx,
+        scene: &mut dyn frust::authoring::PaintScene,
+    ) {
+        for pod in self.tabs.iter_mut() {
+            pod.paint_child(ctx, scene);
+        }
+        self.actions.paint_child(ctx, scene);
+    }
+
+    fn event(
+        &mut self,
+        ctx: &mut frust::authoring::EventCtx,
+        event: &frust::authoring::InputEvent,
+    ) -> frust::authoring::EventResult {
+        use frust::authoring::{EventResult, InputEvent, PointerButton, PointerPhase};
+        if let InputEvent::Pointer(pe) = event {
+            match pe.phase {
+                PointerPhase::Down if pe.button == PointerButton::Primary => {
+                    if let Some(i) = self.tab_at(pe.position) {
+                        let on_close = self
+                            .close_rects
+                            .get(i)
+                            .is_some_and(|r| r.contains(pe.position));
+                        self.press = Some(TabStripPress {
+                            index: i,
+                            start_x: pe.position.x,
+                            on_close,
+                            dragging: false,
+                        });
+                        self.drag_index = None;
+                        ctx.capture_pointer();
+                        ctx.set_cursor(CursorIcon::Pointer);
+                        ctx.request_redraw();
+                        return EventResult::Handled;
+                    }
+                    if self.actions_rect.contains(pe.position) {
+                        return frust::authoring::route_event_single(&mut self.actions, ctx, event);
+                    }
+                    return EventResult::Ignored;
+                }
+                PointerPhase::Move => {
+                    if let Some(press) = self.press.as_mut() {
+                        if !press.on_close
+                            && !press.dragging
+                            && (pe.position.x - press.start_x).abs() >= 4.0
+                        {
+                            press.dragging = true;
+                            self.drag_index = Some(press.index);
+                            ctx.capture_pointer();
+                        }
+                        if press.dragging {
+                            let from = self.drag_index.unwrap_or(press.index);
+                            let target = self.drop_index(pe.position.x);
+                            if !self.tab_rects.is_empty() && target != from {
+                                self.drag_index = Some(target);
+                                (self.on_action)(
+                                    ctx,
+                                    TabStripAction::Reorder { from, to: target },
+                                );
+                                ctx.request_layout();
+                                ctx.request_redraw();
+                            }
+                            ctx.set_cursor(CursorIcon::Grabbing);
+                            return EventResult::Handled;
+                        }
+                        ctx.set_cursor(CursorIcon::Pointer);
+                        return EventResult::Handled;
+                    }
+                    if self.actions_rect.contains(pe.position) {
+                        return frust::authoring::route_event_single(&mut self.actions, ctx, event);
+                    }
+                    if let Some(i) = self.tab_at(pe.position) {
+                        ctx.set_cursor(CursorIcon::Pointer);
+                        let _ = frust::authoring::route_event_single(&mut self.tabs[i], ctx, event);
+                        return EventResult::Handled;
+                    }
+                    return EventResult::Ignored;
+                }
+                PointerPhase::Up => {
+                    if let Some(press) = self.press.take() {
+                        let ctrl = ctx.modifiers().ctrl;
+                        self.drag_index = None;
+                        if !press.dragging {
+                            if press.on_close {
+                                if self
+                                    .close_rects
+                                    .get(press.index)
+                                    .is_some_and(|r| r.contains(pe.position))
+                                {
+                                    (self.on_action)(ctx, TabStripAction::Close(press.index));
+                                }
+                            } else if self
+                                .tab_rects
+                                .get(press.index)
+                                .is_some_and(|r| r.contains(pe.position))
+                            {
+                                (self.on_action)(
+                                    ctx,
+                                    TabStripAction::Click {
+                                        index: press.index,
+                                        ctrl,
+                                    },
+                                );
+                            }
+                        }
+                        ctx.request_redraw();
+                        return EventResult::Handled;
+                    }
+                    if self.actions_rect.contains(pe.position) {
+                        return frust::authoring::route_event_single(&mut self.actions, ctx, event);
+                    }
+                    return EventResult::Ignored;
+                }
+                PointerPhase::Cancel => {
+                    if self.press.take().is_some() {
+                        self.drag_index = None;
+                        ctx.request_redraw();
+                        return EventResult::Handled;
+                    }
+                }
+                _ => {}
+            }
+        }
+        frust::authoring::route_event_single(&mut self.actions, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut frust::authoring::SemanticsCtx) {
+        for pod in &self.tabs {
+            pod.semantics_child(ctx);
+        }
+        self.actions.semantics_child(ctx);
+    }
+
+    fn hit_test_self(&self) -> bool {
+        true
+    }
+
+    frust::authoring::visit_children!(tabs, actions);
+}
+
 fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
     let hover = &state.hover;
     let p = *pal;
     let mut tabs: Vec<AnyView<State>> = Vec::new();
     for (i, doc) in state.docs.iter().enumerate() {
         let active = i == state.active;
-        let bg = if active {
+        let selected = state.tab_selection.contains(&doc.id);
+        let bg = if selected {
+            p.accent_weak
+        } else if active {
             p.paper
         } else if is_hover(hover, &format!("doctab-{i}")) {
             p.hover
         } else {
             clear()
         };
-        let fg = if active { p.text } else { p.muted };
+        let fg = if selected {
+            p.accent
+        } else if active {
+            p.text
+        } else {
+            p.muted
+        };
         let title = doc.title(state.lang);
         let dirty = doc.is_dirty();
-        let title_view = if active {
+        let title_view = if active || selected {
             text(title).size(11.5).color(fg).weight(FontWeight::MEDIUM)
         } else {
             text(title).size(11.5).color(fg)
         };
-        let label = GestureDetector(title_view).on_tap(move |s: &mut State| {
-            s.activate(i);
-        });
-        // File icon matches the 0.47 dom-tab-icon: accent when active, muted otherwise.
+        // File icon matches the 0.47 dom-tab-icon: accent when active/selected,
+        // muted otherwise.
         let tab_icon = frust::icon(icons::FILE_TEXT)
             .size(14.0)
             .stroke_width(1.8)
-            .color(if active { p.accent } else { p.muted });
+            .color(if active || selected { p.accent } else { p.muted });
         let mut tab_row = row()
             .cross_axis(CrossAxisAlignment::Center)
             .gap(5.0)
             .child(any(tab_icon))
-            .child(any(label));
+            .child(any(title_view));
         if dirty {
             tab_row = tab_row.child(any(text("●".to_string()).size(7.0).color(p.dirty)));
         }
-        let close = mini_btn(
-            icons::X,
-            "关闭页签",
-            format!("doctab-x-{i}"),
-            16.0,
-            10.0,
-            hover,
-            pal,
-            move |s: &mut State| s.request_close(i),
+        let close_key = format!("doctab-x-{i}");
+        let close_hov = is_hover(hover, &close_key);
+        let close_body = SizedBox(Some(16.0), Some(16.0)).child(
+            container(Align(
+                Alignment::CENTER,
+                frust::icon(icons::X)
+                    .size(10.0)
+                    .stroke_width(2.0)
+                    .color(if close_hov { p.text } else { p.muted }),
+            ))
+            .fill(if close_hov { p.hover_strong } else { clear() })
+            .radius(4.0),
         );
+        let close = hover_wrap(any(close_body), close_key);
         tab_row = tab_row.child(any(close));
+        let border_color = if selected {
+            p.accent
+        } else if active {
+            p.border
+        } else {
+            clear()
+        };
         let inner = container(Align(
             Alignment::CENTER,
             Padding(inset(10.0, 3.0, 8.0, 0.0), tab_row),
@@ -1811,7 +2123,7 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
         // Rounded top corners, square bottom corners flush with the title bar
         // separator (0.47 dom-tab shape).
         .radius(frust::authoring::CornerRadii::new(6.0, 6.0, 0.0, 0.0))
-        .border(if active { p.border } else { clear() }, 1.0);
+        .border(border_color, 1.0);
         tabs.push(any(SizedBox(None, Some(31.0)).child(inner)));
     }
 
@@ -1909,13 +2221,17 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
     .radius(6.0)
     .border(p.border, 1.0);
 
-    any(
-        row()
-            .cross_axis(CrossAxisAlignment::Center)
-            .gap(2.0)
-            .children(tabs)
-            .child(any(Padding(inset(4.0, 0.0, 0.0, 0.0), actions))),
-    )
+    let on_action: frust::authoring::TypedArgCallback<State, TabStripAction> =
+        Rc::new(|s: &mut State, action| match action {
+            TabStripAction::Click { index, ctrl } => s.click_doc_tab(index, ctrl),
+            TabStripAction::Close(index) => s.request_close(index),
+            TabStripAction::Reorder { from, to } => s.move_doc_tab(from, to),
+        });
+    any(DocTabStrip {
+        tabs,
+        actions: any(Padding(inset(4.0, 0.0, 0.0, 0.0), actions)),
+        on_action,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -3241,6 +3557,7 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
     
     // 分屏 (0.47): 分屏 / 垂直 / 水平 / 同步 / 差异
     let split_active = compare || state.split_open;
+    let can_diff = compare || state.selected_tab_pair().is_some();
     items.push(group(
         state,
         "分屏",
@@ -3296,10 +3613,10 @@ fn view_tab(state: &State, pal: &Palette, items: &mut Vec<AnyView<State>>) {
                 t(lang, "差异").into(),
                 "v-diff".into(),
                 state.diff_mode && compare,
-                compare,
+                can_diff,
                 hover,
                 pal,
-                |s| s.toggle_diff_mode(),
+                |s| s.diff_button(),
             ),
         ],
     ));

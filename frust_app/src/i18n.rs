@@ -324,6 +324,8 @@ fn en(zh: &str) -> Option<&'static str> {
         "已打开" => "Opened",
         "新建文档" => "New document",
         "已关闭" => "Closed",
+        "已选择一个文件" => "One file selected",
+        "已选择两个文件" => "Two files selected — click Diff to compare",
         "未找到" => "No matches",
         "替换完成" => "Replaced",
         "当前文档有未保存的更改，继续操作将丢失这些更改。确定继续吗？" => {

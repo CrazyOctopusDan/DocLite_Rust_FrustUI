@@ -50,7 +50,7 @@ pub enum CompareSide {
     Render,
 }
 
-pub const APP_VERSION: &str = "0.49_f";
+pub const APP_VERSION: &str = "0.49.0-h";
 
 pub const SAMPLE_DOC: &str = r#"
 # 欢迎使用小文 Doc Lite
@@ -227,6 +227,9 @@ fn load_prefs() -> Prefs {
 pub struct State {
     pub docs: Vec<Doc>,
     pub active: usize,
+    /// Document ids selected with Ctrl+click on the tab strip (at most the
+    /// last two clicked, oldest first). Cleared by a plain tab click.
+    pub tab_selection: Vec<u64>,
     pub untitled_seq: usize,
     pub tab: Tab,
     pub appearance: Appearance,
@@ -411,11 +414,115 @@ impl State {
         if i >= self.docs.len() {
             return;
         }
+        self.tab_selection.clear();
         self.active = i;
         self.was_in_table = false;
         self.popup = Popup::None;
         self.adopt_view_mode(i);
         self.after_mode_change();
+    }
+
+    /// Plain or Ctrl-modified click on a document tab. A Ctrl+click records
+    /// the tab in the multi-selection queue, keeping only the two most recent
+    /// distinct clicks; once two are selected the ribbon switches to View so
+    /// the Diff command can compare them.
+    pub fn click_doc_tab(&mut self, i: usize, ctrl: bool) {
+        if i >= self.docs.len() {
+            return;
+        }
+        if !ctrl {
+            self.activate(i);
+            return;
+        }
+        let id = self.docs[i].id;
+        self.tab_selection.retain(|&x| x != id);
+        self.tab_selection.push(id);
+        while self.tab_selection.len() > 2 {
+            self.tab_selection.remove(0);
+        }
+        self.popup = Popup::None;
+        if self.tab_selection.len() >= 2 {
+            self.tab = Tab::View;
+            self.message = self.tr("已选择两个文件");
+        } else {
+            self.message = self.tr("已选择一个文件");
+        }
+    }
+
+    /// The two currently selected tabs as `(left_index, right_index)`, in the
+    /// order they were Ctrl-clicked (oldest first).
+    pub fn selected_tab_pair(&self) -> Option<(usize, usize)> {
+        if self.docs.len() < 2 {
+            return None;
+        }
+        let mut indices: Vec<usize> = Vec::with_capacity(2);
+        for id in &self.tab_selection {
+            if let Some(pos) = self.docs.iter().position(|d| d.id == *id)
+                && !indices.contains(&pos)
+            {
+                indices.push(pos);
+            }
+        }
+        if indices.len() == 2 {
+            Some((indices[0], indices[1]))
+        } else {
+            None
+        }
+    }
+
+    /// Moves tab `from` to position `to`, keeping the active document and
+    /// id-based selection / compare target attached to the same documents.
+    pub fn move_doc_tab(&mut self, from: usize, to: usize) {
+        let len = self.docs.len();
+        if from >= len || len < 2 {
+            return;
+        }
+        let to = to.min(len - 1);
+        if from == to {
+            return;
+        }
+        let active_id = self.docs.get(self.active_index()).map(|d| d.id);
+        let doc = self.docs.remove(from);
+        self.docs.insert(to, doc);
+        if let Some(id) = active_id
+            && let Some(pos) = self.docs.iter().position(|d| d.id == id)
+        {
+            self.active = pos;
+        }
+    }
+
+    /// View → Diff handler: with two Ctrl-selected tabs, starts a diff compare
+    /// of those two documents (in click order); otherwise toggles the current
+    /// compare view's diff highlighting.
+    pub fn diff_button(&mut self) {
+        if let Some((a, b)) = self.selected_tab_pair() {
+            let already = self.view_mode == DocMode::Compare
+                && self.diff_mode
+                && self.active_index() == a
+                && self.compare_target == Some(self.docs[b].id);
+            if already {
+                self.toggle_diff_mode();
+            } else {
+                self.compare_selected_pair(a, b);
+            }
+            return;
+        }
+        self.toggle_diff_mode();
+    }
+
+    pub fn compare_selected_pair(&mut self, a: usize, b: usize) {
+        if a >= self.docs.len() || b >= self.docs.len() || a == b {
+            return;
+        }
+        let right_id = self.docs[b].id;
+        self.active = a;
+        self.compare_target = Some(right_id);
+        self.diff_mode = true;
+        self.was_in_table = false;
+        self.popup = Popup::None;
+        self.tab = Tab::View;
+        self.set_doc_mode(DocMode::Compare);
+        self.message = self.tr("差异对比");
     }
 
     /// Index of the document shown in the compare view's right pane.
@@ -638,6 +745,7 @@ impl State {
         let id = self.alloc_doc_id();
         let mut doc = Doc::new(id, name, "");
         doc.apply_look(self.appearance, &self.page, self.paginated);
+        self.tab_selection.clear();
         self.docs.push(doc);
         self.active = self.docs.len() - 1;
         self.adopt_view_mode(self.active);
@@ -679,6 +787,7 @@ impl State {
         };
         doc.apply_look(self.appearance, &self.page, self.paginated);
         doc.editor.mark_saved();
+        self.tab_selection.clear();
         if single_pristine {
             self.docs[0] = doc;
             self.active = 0;
@@ -754,7 +863,9 @@ impl State {
         if i >= self.docs.len() {
             return;
         }
+        let closed_id = self.docs[i].id;
         self.docs.remove(i);
+        self.tab_selection.retain(|&id| id != closed_id);
         // A compare target that was just closed falls back to "follow".
         if let Some(id) = self.compare_target {
             if !self.docs.iter().any(|d| d.id == id) {
@@ -1484,6 +1595,16 @@ fn apply_demo_hooks(state: &mut State) {
         state.adopt_view_mode(idx);
         state.after_mode_change();
     }
+    if let Ok(sel) = std::env::var("DOCLITE_SELECT") {
+        for part in sel.split(',') {
+            if let Ok(idx) = part.trim().parse::<usize>() {
+                state.click_doc_tab(idx, true);
+            }
+        }
+        if std::env::var("DOCLITE_SELECT_DIFF").map(|v| v == "1").unwrap_or(false) {
+            state.diff_button();
+        }
+    }
     if let Ok(axis) = std::env::var("DOCLITE_AXIS") {
         state.split_axis = if axis == "horizontal" {
             SplitAxis::Horizontal
@@ -1586,6 +1707,7 @@ impl Component for DocLite {
         let mut state = State {
             docs: Vec::new(),
             active: 0,
+            tab_selection: Vec::new(),
             untitled_seq: 0,
             tab: Tab::Home,
             appearance: Appearance::Light,

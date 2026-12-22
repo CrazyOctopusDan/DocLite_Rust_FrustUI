@@ -2,7 +2,7 @@ cargo-features = ["panic-immediate-abort"]
 
 [package]
 name = "doclite"
-version = "0.49.0-g"
+version = "0.49.0-h"
 edition = "2024"
 
 [dependencies]
