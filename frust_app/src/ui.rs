@@ -5035,11 +5035,124 @@ fn diff_cell_style(
     }
 }
 
-fn diff_cell_child(text_value: Option<String>, pal: &Palette) -> AnyView<State> {
-    match text_value {
-        Some(content) => any(Padding(
-            inset(12.0, 6.0, 12.0, 6.0),
-            text(content).size(12.5).color(pal.text),
+/// Read-only rendered Markdown block for one side of a diff row. Layout and
+/// painting go through the editor's own renderer so headings, inline styles,
+/// tables, lists, highlighted code, formulas and Mermaid blocks keep their
+/// rendered appearance instead of falling back to raw Markdown text.
+struct RenderedBlockView {
+    markdown: String,
+    style: frust_markdown_editor::EditorStyle,
+    zoom: f32,
+}
+
+struct RenderedBlockWidget {
+    markdown: String,
+    style: frust_markdown_editor::EditorStyle,
+    zoom: f32,
+    /// Last laid-out width and its display list (size is the block height).
+    rendered: Option<(f64, frust_markdown_editor::BlockScene)>,
+}
+
+impl<State: 'static> View<State> for RenderedBlockView {
+    type Element = RenderedBlockWidget;
+
+    fn build(&self, _ctx: &mut frust::authoring::BuildCtx<'_>) -> RenderedBlockWidget {
+        RenderedBlockWidget {
+            markdown: self.markdown.clone(),
+            style: self.style,
+            zoom: self.zoom,
+            rendered: None,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut RenderedBlockWidget,
+        _ctx: &mut frust::authoring::BuildCtx<'_>,
+    ) -> frust::authoring::ChangeFlags {
+        let mut flags = frust::authoring::ChangeFlags::NONE;
+        if prev.markdown != self.markdown
+            || prev.style != self.style
+            || (prev.zoom - self.zoom).abs() > 0.001
+        {
+            element.markdown = self.markdown.clone();
+            element.style = self.style;
+            element.zoom = self.zoom;
+            element.rendered = None;
+            flags |= frust::authoring::ChangeFlags::LAYOUT
+                | frust::authoring::ChangeFlags::PAINT;
+        }
+        flags
+    }
+}
+
+impl frust::authoring::Widget for RenderedBlockWidget {
+    fn layout(
+        &mut self,
+        _ctx: &mut frust::authoring::LayoutCtx,
+        bc: &frust::authoring::BoxConstraints,
+    ) -> frust::kurbo::Size {
+        let width = if bc.max().width.is_finite() {
+            bc.max().width.max(1.0)
+        } else {
+            400.0
+        };
+        let stale = !matches!(&self.rendered, Some((w, _)) if (*w - width).abs() < 0.5);
+        if stale {
+            let scene = frust_markdown_editor::render_block_scene(
+                &self.markdown,
+                width as f32,
+                self.style,
+                self.zoom,
+                Some(crate::renderers::highlighter()),
+                crate::renderers::all(),
+            );
+            let height = scene.size().height as f64;
+            self.rendered = Some((width, scene));
+            bc.constrain(frust::kurbo::Size::new(width, height))
+        } else if let Some((_, scene)) = &self.rendered {
+            bc.constrain(frust::kurbo::Size::new(width, scene.size().height as f64))
+        } else {
+            bc.constrain(frust::kurbo::Size::new(width, 1.0))
+        }
+    }
+
+    fn paint(
+        &mut self,
+        ctx: &mut frust::authoring::PaintCtx,
+        scene: &mut dyn frust::authoring::PaintScene,
+    ) {
+        let Some((_, block)) = &self.rendered else {
+            return;
+        };
+        let origin = ctx.origin();
+        let size = ctx.size();
+        scene.push_transform(frust::kurbo::Affine::translate((origin.x, origin.y)));
+        scene.push_clip(frust::kurbo::Point::ZERO, size);
+        block.replay(scene);
+        scene.pop_clip();
+        scene.pop_transform();
+    }
+
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+}
+
+fn diff_cell_child(
+    row: Option<crate::diff::DiffRow>,
+    block_style: frust_markdown_editor::EditorStyle,
+    pal: &Palette,
+) -> AnyView<State> {
+    match row {
+        Some(row) => any(Padding(
+            inset(10.0, 6.0, 10.0, 6.0),
+            RenderedBlockView {
+                markdown: row.text,
+                style: block_style,
+                zoom: 1.0,
+            },
         )),
         None => any(
             SizedBox(None, Some(0.0))
@@ -5060,6 +5173,10 @@ fn diff_pairs_view(
     let p = *pal;
     let stacked = state.split_axis == SplitAxis::Horizontal;
     let ratio = (state.compare_split.clamp(MIN_SPLIT, MAX_SPLIT) / 100.0) as f64;
+    // Render each block as its own full-width document: the editor's fill
+    // padding is removed because the diff cell already provides its inset.
+    let mut block_style = theme::editor_style(state.appearance);
+    block_style.typography.fill_padding = 0.0;
     let mut col = column().cross_axis(CrossAxisAlignment::Stretch).gap(2.0);
     if pairs.is_empty() {
         let empty = if state.lang.is_en() {
@@ -5081,8 +5198,8 @@ fn diff_pairs_view(
             Some(row) => diff_cell_style(row.changed, true, false, dark, &p),
             None => diff_cell_style(true, true, true, dark, &p),
         };
-        let left_child = diff_cell_child(pair.left.map(|r| r.text), &p);
-        let right_child = diff_cell_child(pair.right.map(|r| r.text), &p);
+        let left_child = diff_cell_child(pair.left, block_style, &p);
+        let right_child = diff_cell_child(pair.right, block_style, &p);
         col = col.child(any(DiffPairRow::<State> {
             left: left_child,
             right: right_child,

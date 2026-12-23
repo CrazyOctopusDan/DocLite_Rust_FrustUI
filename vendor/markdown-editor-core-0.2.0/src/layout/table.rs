@@ -28,12 +28,10 @@ impl Pass<'_> {
         let border = z.max(1.0);
         // DocLite 0.47 table tokens: `--table-head: #f1f4f9`,
         // `--border: #e2e8f0` in light mode (dark keeps the edge visible).
+        // Grid lines follow the palette rule so eye-care mode keeps its
+        // darker green borders instead of falling back to the fixed light grey.
         let light_page = luminance(p.page) > 0.5;
-        let grid = if light_page {
-            Color::from_rgb(0.886, 0.910, 0.937)
-        } else {
-            p.rule
-        };
+        let grid = p.rule;
         let head_background = if light_page {
             Color::from_rgb(0.945, 0.957, 0.976)
         } else {

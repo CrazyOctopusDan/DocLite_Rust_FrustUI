@@ -256,7 +256,7 @@ pub fn editor_style(appearance: Appearance) -> EditorStyle {
             p.inline_code_background = ec(0xf6f8fa);
             p.link = ec(0x1a5fb4);
             p.marker = ec(0x2b579a);
-            p.rule = ec(0x9eb8a0);
+            p.rule = ec(0x5f8067);
             p.caret = ec(0x1f2328);
             p.accent = ec(0x2b579a);
             p.muted = ec(0x5f6b7a);

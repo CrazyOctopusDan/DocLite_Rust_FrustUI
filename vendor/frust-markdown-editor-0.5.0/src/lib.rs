@@ -107,6 +107,8 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+use std::sync::Arc;
+
 pub(crate) mod draw;
 pub(crate) mod fonts;
 pub mod geometry;
@@ -145,6 +147,59 @@ pub fn preview_frame(size: geometry::Size) -> extension::Frame {
 /// Replays a preview frame onto a Frust paint scene at the current origin.
 pub fn replay_preview_frame(frame: &extension::Frame, scene: &mut dyn frust::authoring::PaintScene) {
     draw::replay(frame.ops(), scene, None);
+}
+
+/// A single Markdown block laid out and drawn with the editor's own
+/// renderer (headings, inline styles, tables, lists, code highlighting,
+/// formulas and Mermaid blocks). Used by read-only views such as the
+/// compare view's rendered diff rows.
+pub struct BlockScene {
+    ops: std::sync::Arc<Vec<markdown_editor_core::Op>>,
+    size: geometry::Size,
+}
+
+impl BlockScene {
+    pub fn size(&self) -> geometry::Size {
+        self.size
+    }
+
+    pub fn replay(&self, scene: &mut dyn frust::authoring::PaintScene) {
+        let visible = geometry::Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: self.size.width,
+            height: self.size.height,
+        };
+        draw::replay(&self.ops, scene, Some(visible));
+    }
+}
+
+/// Lays out `markdown` in full-width mode (no paper margins) at `width`
+/// logical pixels and returns its display list. The caller's `style` should
+/// normally set `typography.fill_padding` to 0 so the block spans the cell.
+pub fn render_block_scene(
+    markdown: &str,
+    width: f32,
+    style: EditorStyle,
+    zoom: f32,
+    highlighter: Option<Arc<dyn CodeHighlighter>>,
+    renderers: Vec<Arc<dyn BlockRenderer>>,
+) -> BlockScene {
+    let width = width.max(1.0);
+    let mut core = markdown_editor_core::EditorCore::with_fonts(markdown, fonts::shared().clone());
+    core.set_style(style);
+    core.set_paper(markdown_editor_core::Paper::fill());
+    core.set_zoom(zoom.max(0.1));
+    core.set_highlighter(highlighter);
+    core.set_block_renderers(renderers);
+    core.viewport.set(geometry::Size::new(width, 0.0));
+    core.relayout();
+    let height = core.layout.borrow().content_height.max(1.0);
+    let ops = core.content_scene();
+    BlockScene {
+        ops,
+        size: geometry::Size::new(width, height),
+    }
 }
 
 /// Advance width of one formula glyph in the upright (`italic == false`) or
