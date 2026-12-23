@@ -1790,6 +1790,7 @@ struct DocTabStrip<State: 'static> {
     tabs: Vec<AnyView<State>>,
     actions: AnyView<State>,
     on_action: frust::authoring::TypedArgCallback<State, TabStripAction>,
+    menu_open: bool,
 }
 
 struct DocTabStripWidget {
@@ -1801,6 +1802,10 @@ struct DocTabStripWidget {
     actions_rect: frust::kurbo::Rect,
     press: Option<TabStripPress>,
     drag_index: Option<usize>,
+    /// A tab's context menu is open: follow-up pointer events captured by
+    /// the menu (e.g. the release that completes an item tap) arrive as plain
+    /// pointer events and must reach the owning tab's overlay portal.
+    menu_open: bool,
 }
 
 impl DocTabStripWidget {
@@ -1837,6 +1842,7 @@ impl<State: 'static> frust::View<State> for DocTabStrip<State> {
             actions_rect: frust::kurbo::Rect::ZERO,
             press: None,
             drag_index: None,
+            menu_open: self.menu_open,
         }
     }
 
@@ -1869,6 +1875,7 @@ impl<State: 'static> frust::View<State> for DocTabStrip<State> {
             flags |= frust::authoring::ChangeFlags::LAYOUT | frust::authoring::ChangeFlags::PAINT;
         }
         element.on_action = frust::authoring::erase_callback_arg(&self.on_action);
+        element.menu_open = self.menu_open;
         flags
             | frust::authoring::rebuild_child(&prev.actions, &self.actions, &mut element.actions, ctx)
     }
@@ -1939,6 +1946,35 @@ impl frust::authoring::Widget for DocTabStripWidget {
         event: &frust::authoring::InputEvent,
     ) -> frust::authoring::EventResult {
         use frust::authoring::{EventResult, InputEvent, PointerButton, PointerPhase};
+        // Floated surfaces owned by a tab (its context menu) are addressed by
+        // overlay key and broadcast through the main tree. Forward them to the
+        // tab pods so their portals see pointer presses, outside-down events
+        // and Escape; otherwise the menu paints but never reacts or closes.
+        if let InputEvent::Overlay(_) = event {
+            for tab in self.tabs.iter_mut() {
+                if frust::authoring::route_event_single(tab, ctx, event) == EventResult::Handled {
+                    return EventResult::Handled;
+                }
+            }
+            return frust::authoring::route_event_single(&mut self.actions, ctx, event);
+        }
+        // Once a menu item captures the pointer, the release (and any drag)
+        // comes back through the main tree as a plain pointer event. Hand it
+        // to the tab portals first while a menu is open, or the item's tap
+        // never completes.
+        if self.menu_open
+            && let InputEvent::Pointer(pe) = event
+            && matches!(
+                pe.phase,
+                PointerPhase::Move | PointerPhase::Up | PointerPhase::Cancel
+            )
+        {
+            for tab in self.tabs.iter_mut() {
+                if frust::authoring::route_event_single(tab, ctx, event) == EventResult::Handled {
+                    return EventResult::Handled;
+                }
+            }
+        }
         if let InputEvent::Pointer(pe) = event {
             match pe.phase {
                 PointerPhase::Down if pe.button == PointerButton::Secondary => {
@@ -2544,6 +2580,7 @@ fn doc_tabs(state: &State, pal: &Palette) -> AnyView<State> {
         tabs,
         actions: any(Padding(inset(4.0, 0.0, 0.0, 0.0), actions)),
         on_action,
+        menu_open: state.tab_menu.is_some(),
     })
 }
 
