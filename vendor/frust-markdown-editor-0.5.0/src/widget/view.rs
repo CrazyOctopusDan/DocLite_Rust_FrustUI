@@ -1313,7 +1313,8 @@ impl EditorWidget {
         self.clicks = clicks;
         self.last_click = Some((now, local));
         let (x, y) = self.to_document(local);
-        self.drag = if self.page.layout.task_at(x, y).is_some() {
+        let in_gap = self.page.layout.page_gap_at(x, y).is_some();
+        self.drag = if in_gap || self.page.layout.task_at(x, y).is_some() {
             Drag::None
         } else {
             Drag::Select
@@ -1324,6 +1325,12 @@ impl EditorWidget {
         let modifiers = self.current_modifiers();
         self.dispatch(ctx, Inner::Modifiers(modifiers));
         self.dispatch(ctx, Inner::Press { x, y, clicks });
+        // A double-click on the page gap toggles the layout; start a fresh
+        // click sequence so another quick double-click can restore it.
+        if in_gap && clicks == 2 {
+            self.last_click = None;
+            self.clicks = 0;
+        }
         EventResult::Handled
     }
 
@@ -1520,7 +1527,9 @@ impl EditorWidget {
                 ctx.set_cursor(CursorIcon::Default);
             } else {
                 let (x, y) = self.to_document(local);
-                ctx.set_cursor(if self.page.layout.task_at(x, y).is_some() {
+                ctx.set_cursor(if self.page.layout.page_gap_at(x, y).is_some() {
+                    CursorIcon::Default
+                } else if self.page.layout.task_at(x, y).is_some() {
                     CursorIcon::Pointer
                 } else {
                     CursorIcon::Text

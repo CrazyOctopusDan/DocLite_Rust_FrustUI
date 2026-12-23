@@ -438,6 +438,9 @@ pub struct EditorCore {
     pub layout_generation: Cell<u64>,
     pub style: EditorStyle,
     pub paper: Paper,
+    /// Paginated paper with the blank strip between pages collapsed by
+    /// double-clicking it (WPS-style hide/restore page gap).
+    pub page_gap_hidden: bool,
     pub zoom: f32,
     pub zoom_settings: ZoomSettings,
     pub tab_width: usize,
@@ -523,6 +526,7 @@ impl EditorCore {
             layout_generation: Cell::new(0),
             style: EditorStyle::default(),
             paper: Paper::default(),
+            page_gap_hidden: false,
             zoom: 1.0,
             zoom_settings: ZoomSettings::default(),
             tab_width: DEFAULT_TAB_WIDTH,
@@ -930,8 +934,31 @@ impl EditorCore {
 
     pub fn set_paper(&mut self, paper: Paper) {
         self.paper = paper;
+        // Hiding the inter-page gap is a paginated-paper view state; leaving
+        // pagination (continuous / fill) clears it so coming back shows the
+        // normal gap again.
+        if self.paper.is_fill() || self.paper.is_continuous() {
+            self.page_gap_hidden = false;
+        }
         self.relayout();
         self.clamp_scroll();
+    }
+
+    /// Whether the user collapsed the blank strip between pages.
+    pub fn is_page_gap_hidden(&self) -> bool {
+        self.page_gap_hidden
+    }
+
+    /// Collapses or restores the inter-page gap (paginated paper only).
+    pub fn set_page_gap_hidden(&mut self, hidden: bool) {
+        let hidden = hidden && !self.paper.is_fill() && !self.paper.is_continuous();
+        if self.page_gap_hidden == hidden {
+            return;
+        }
+        self.page_gap_hidden = hidden;
+        self.relayout();
+        self.clamp_scroll();
+        self.touch();
     }
 
     pub fn set_zoom_settings(&mut self, settings: ZoomSettings) {
@@ -1255,6 +1282,7 @@ impl EditorCore {
             &self.paper,
             self.viewport.get(),
             self.zoom,
+            self.page_gap_hidden,
             Lookups {
                 images: &lookup,
                 custom: &custom,

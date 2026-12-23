@@ -292,6 +292,9 @@ pub struct Layout {
     pub fill: bool,
     /// Continuous paper: fixed sheets touching each other with no gap.
     pub continuous: bool,
+    /// Paginated paper with the inter-page gap collapsed (WPS-style
+    /// double-click on the whitespace between two pages).
+    pub gap_hidden: bool,
     /// Markdown source mode: page margin guides are hidden.
     pub source_mode: bool,
     /// Zoom factor the layout was computed at.
@@ -327,6 +330,38 @@ impl Layout {
                 .formulas
                 .iter()
                 .any(|f| f.display && f.block == block)
+    }
+
+    /// Index of the page boundary whose inter-page blank strip contains
+    /// `(x, y)`, in document coordinates.
+    ///
+    /// With the gap visible the whole strip between two consecutive sheets
+    /// counts (the same horizontal extent as the paper). Once collapsed only
+    /// a narrow band around the shared seam remains as the target for
+    /// double-clicking the blank back open.
+    pub fn page_gap_at(&self, x: f32, y: f32) -> Option<usize> {
+        if self.fill || self.continuous || self.pages.len() < 2 {
+            return None;
+        }
+        for index in 0..self.pages.len() - 1 {
+            let current = self.pages[index];
+            let next = self.pages[index + 1];
+            if x < current.x - 1.0 || x > current.x + current.width + 1.0 {
+                continue;
+            }
+            let bottom = current.y + current.height;
+            if self.gap_hidden {
+                // Pages touch at `bottom`; the seam line itself is drawn
+                // around `next.y - 1 .. next.y`.
+                let seam = (bottom + next.y) * 0.5;
+                if (y - seam).abs() <= 5.0 {
+                    return Some(index);
+                }
+            } else if y >= bottom - 0.5 && y <= next.y + 0.5 && next.y > bottom + 0.5 {
+                return Some(index);
+            }
+        }
+        None
     }
 }
 
@@ -515,6 +550,7 @@ pub fn compute(
     paper: &Paper,
     viewport: Size,
     zoom: f32,
+    gap_hidden: bool,
     lookups: Lookups<'_>,
 ) -> Layout {
     let images = lookups.images;
@@ -523,7 +559,12 @@ pub fn compute(
     let z = zoom.max(0.05);
     let fill = paper.is_fill() || paper.size_px().is_none();
     let continuous = paper.is_continuous() && !fill;
-    let gap = if fill || continuous { 0.0 } else { t.page_gap };
+    let gap_hidden = gap_hidden && !fill && !continuous;
+    let gap = if fill || continuous || gap_hidden {
+        0.0
+    } else {
+        t.page_gap
+    };
 
     let (page_w, page_h) = match paper.size_px() {
         Some((w, h)) if !fill => (w * z, h * z),
@@ -571,6 +612,7 @@ pub fn compute(
         layout: Layout {
             fill,
             continuous,
+            gap_hidden,
             zoom: z,
             margin_left,
             margin_right,

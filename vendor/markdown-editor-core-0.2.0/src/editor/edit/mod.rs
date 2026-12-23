@@ -428,9 +428,48 @@ impl EditorCore {
     // Mouse
     // ----------------------------------------------------------------
 
+    /// Collapses or restores the inter-page gap around boundary `index`,
+    /// keeping the clicked point (document `anchor_y`) under the pointer.
+    fn toggle_page_gap_at(&mut self, index: usize, anchor_y: f32) {
+        if self.paper.is_fill() || self.paper.is_continuous() {
+            return;
+        }
+        let hidden = !self.page_gap_hidden;
+        self.page_gap_hidden = hidden;
+        self.relayout();
+        let new_anchor = {
+            let layout = self.layout.borrow();
+            match (layout.pages.get(index), layout.pages.get(index + 1)) {
+                (Some(current), Some(next)) => {
+                    let bottom = current.y + current.height;
+                    if hidden {
+                        bottom
+                    } else {
+                        (bottom + next.y) * 0.5
+                    }
+                }
+                _ => anchor_y,
+            }
+        };
+        let scroll_y = self.scroll_y + (new_anchor - anchor_y);
+        self.set_scroll(self.scroll_x, scroll_y);
+        self.touch();
+    }
+
     /// A press in document coordinates.
     fn on_press(&mut self, x: f32, y: f32, clicks: u8) -> Task {
         self.focused = true;
+
+        // WPS-style page gaps: presses inside the blank strip between two
+        // sheets (or on the thin seam once collapsed) do not move the caret.
+        // A double-click there hides or restores the gap.
+        let gap_index = self.layout.borrow().page_gap_at(x, y);
+        if let Some(index) = gap_index {
+            if clicks == 2 {
+                self.toggle_page_gap_at(index, y);
+            }
+            return Task::none();
+        }
 
         let task = self.layout.borrow().task_at(x, y);
         if let Some(task) = task.filter(|_| !self.read_only) {
