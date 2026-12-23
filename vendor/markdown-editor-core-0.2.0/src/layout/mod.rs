@@ -18,7 +18,7 @@ use crate::doc::{Block, Container, Document, Leaf, OBJ, SOFT, Style, TextAlign};
 use crate::fonts::{Face, Fonts};
 use crate::geometry::{Color, Size};
 use crate::images::LoadedImage;
-use crate::page::Paper;
+use crate::page::{Measure, Paper};
 use crate::style::EditorStyle;
 use std::collections::HashMap;
 
@@ -28,6 +28,10 @@ const CODE_PAD: f32 = 10.0;
 const RULE_HEIGHT: f32 = 26.0;
 const MIN_TEXT_WIDTH: f32 = 80.0;
 const IMAGE_GAP: f32 = 4.0;
+/// Paper kept visible on each side of the content when the page gap is
+/// collapsed: 3 mm below the previous page's bottom margin and 3 mm above
+/// the next page's top margin.
+const HIDDEN_MARGIN_KEEP_MM: f32 = 3.0;
 // DengXian (the system UI font) has no U+25E6 / U+25AA glyphs, so the
 // deeper levels use the outline and filled shapes it does ship.
 const BULLETS: [&str; 3] = ["\u{2022}", "\u{25CB}", "\u{25A0}"];
@@ -566,7 +570,7 @@ pub fn compute(
         t.page_gap
     };
 
-    let (page_w, page_h) = match paper.size_px() {
+    let (page_w, full_page_h) = match paper.size_px() {
         Some((w, h)) if !fill => (w * z, h * z),
         _ => (viewport.width.max(1.0), f32::INFINITY),
     };
@@ -581,7 +585,7 @@ pub fn compute(
         ((width - page_w) / 2.0).max(gap)
     };
 
-    let (mut margin_left, mut margin_right, margin_top, margin_bottom) = if fill {
+    let (mut margin_left, mut margin_right, raw_margin_top, raw_margin_bottom) = if fill {
         let pad = t.fill_padding;
         (pad, pad, pad, pad)
     } else {
@@ -592,6 +596,20 @@ pub fn compute(
             margins.top.to_px() * z,
             margins.bottom.to_px() * z,
         )
+    };
+    // Hiding the page gap crops the top and bottom margin whitespace while
+    // keeping the same pagination capacity (H - top - bottom). Each visible
+    // sheet keeps 3 mm of paper beyond its content edge so consecutive pages
+    // meet at a thin seam with a small breathing gap on both sides.
+    let (page_h, margin_top, margin_bottom) = if gap_hidden {
+        let keep = (Measure::mm(HIDDEN_MARGIN_KEEP_MM).to_px() * z).max(0.0);
+        let top_keep = keep.min(raw_margin_top);
+        let bottom_keep = keep.min(raw_margin_bottom);
+        let visible_h = (full_page_h - raw_margin_top - raw_margin_bottom + top_keep + bottom_keep)
+            .max(top_keep + bottom_keep + 1.0);
+        (visible_h, top_keep, bottom_keep)
+    } else {
+        (full_page_h, raw_margin_top, raw_margin_bottom)
     };
     let min_text = MIN_TEXT_WIDTH.min(page_w * 0.5);
     if page_w - margin_left - margin_right < min_text {

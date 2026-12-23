@@ -434,24 +434,37 @@ impl EditorCore {
         if self.paper.is_fill() || self.paper.is_continuous() {
             return;
         }
+        let old_scroll = self.scroll_y;
+        let old_top = self.layout.borrow().pages.get(index).map(|page| page.y);
         let hidden = !self.page_gap_hidden;
         self.page_gap_hidden = hidden;
         self.relayout();
-        let new_anchor = {
+        let scroll_y = {
             let layout = self.layout.borrow();
-            match (layout.pages.get(index), layout.pages.get(index + 1)) {
-                (Some(current), Some(next)) => {
-                    let bottom = current.y + current.height;
+            match (
+                old_top,
+                layout.pages.get(index),
+                layout.pages.get(index + 1),
+            ) {
+                (Some(old_top), Some(current), Some(next)) => {
                     if hidden {
-                        bottom
+                        // Collapse towards the double-clicked blank strip so
+                        // that point stays under the pointer.
+                        let seam = current.y + current.height;
+                        old_scroll + (seam - anchor_y)
+                    } else if old_top >= old_scroll - 0.5 {
+                        // Restoring while the previous page's top is visible:
+                        // keep that top edge fixed so the page grows downward
+                        // instead of scrolling its top under the toolbar.
+                        old_scroll + (current.y - old_top)
                     } else {
-                        (bottom + next.y) * 0.5
+                        let center = (current.y + current.height + next.y) * 0.5;
+                        old_scroll + (center - anchor_y)
                     }
                 }
-                _ => anchor_y,
+                _ => old_scroll,
             }
         };
-        let scroll_y = self.scroll_y + (new_anchor - anchor_y);
         self.set_scroll(self.scroll_x, scroll_y);
         self.touch();
     }
