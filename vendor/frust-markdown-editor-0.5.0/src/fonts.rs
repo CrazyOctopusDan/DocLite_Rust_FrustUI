@@ -69,7 +69,21 @@ fn load_katex(name: &str) -> Option<&'static [u8]> {
             return Some(Box::leak(bytes.into_boxed_slice()));
         }
     }
-    None
+    // Single-file packages carry no `fonts/` sidecar, so embed the KaTeX
+    // faces in the executable; without them formulas fall back to Cambria
+    // and no longer match the Computer Modern look.
+    match name {
+        "KaTeX_Main-Regular.ttf" => {
+            Some(&include_bytes!("../../../frust_app/assets/fonts/KaTeX_Main-Regular.ttf")[..])
+        }
+        "KaTeX_Math-Italic.ttf" => {
+            Some(&include_bytes!("../../../frust_app/assets/fonts/KaTeX_Math-Italic.ttf")[..])
+        }
+        "KaTeX_Size2-Regular.ttf" => {
+            Some(&include_bytes!("../../../frust_app/assets/fonts/KaTeX_Size2-Regular.ttf")[..])
+        }
+        _ => None,
+    }
 }
 
 fn load_face(paths: &[String], index: u32) -> Option<(&'static [u8], u32)> {
