@@ -173,7 +173,9 @@ pub fn root(state: &mut State) -> impl View<State> {
 /// Thickness (logical px) of the invisible edge strips that begin a window
 /// resize, and the corner square where two edges meet.
 const WINDOW_RESIZE_BORDER: f64 = 5.0;
-const WINDOW_RESIZE_CORNER: f64 = 12.0;
+/// Side of the square corner grips. A press anywhere inside a corner square
+/// resizes both axes at once, even when it is inset from the thin edge strip.
+const WINDOW_RESIZE_CORNER: f64 = 16.0;
 
 struct WindowResizeLayer {
     enabled: bool,
@@ -192,33 +194,35 @@ impl WindowResizeWidget {
         use frust::ResizeEdge;
         let b = WINDOW_RESIZE_BORDER;
         let c = WINDOW_RESIZE_CORNER;
-        let left = x <= b;
-        let right = x >= self.size.width - b;
-        let top = y <= b;
-        let bottom = y >= self.size.height - b;
-        if !(left || right || top || bottom) {
-            return None;
-        }
         let near_left = x <= c;
         let near_right = x >= self.size.width - c;
         let near_top = y <= c;
         let near_bottom = y >= self.size.height - c;
-        if (left && near_top) || (top && near_left) {
-            Some(ResizeEdge::NorthWest)
-        } else if (right && near_top) || (top && near_right) {
-            Some(ResizeEdge::NorthEast)
-        } else if (left && near_bottom) || (bottom && near_left) {
-            Some(ResizeEdge::SouthWest)
-        } else if (right && near_bottom) || (bottom && near_right) {
-            Some(ResizeEdge::SouthEast)
-        } else if left {
+        // True corner squares take priority over the thin edge strips so
+        // pressing anywhere inside the bottom-right (or any) corner drags
+        // width and height together.
+        if near_left && near_top {
+            return Some(ResizeEdge::NorthWest);
+        }
+        if near_right && near_top {
+            return Some(ResizeEdge::NorthEast);
+        }
+        if near_left && near_bottom {
+            return Some(ResizeEdge::SouthWest);
+        }
+        if near_right && near_bottom {
+            return Some(ResizeEdge::SouthEast);
+        }
+        if x <= b {
             Some(ResizeEdge::West)
-        } else if right {
+        } else if x >= self.size.width - b {
             Some(ResizeEdge::East)
-        } else if top {
+        } else if y <= b {
             Some(ResizeEdge::North)
-        } else {
+        } else if y >= self.size.height - b {
             Some(ResizeEdge::South)
+        } else {
+            None
         }
     }
 
