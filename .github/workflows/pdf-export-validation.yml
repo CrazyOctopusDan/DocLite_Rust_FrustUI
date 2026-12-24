@@ -14,6 +14,15 @@ jobs:
       - name: Install upstream toolchain
         shell: pwsh
         run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Validate exact PDF logic and real browser independently
+        shell: pwsh
+        run: |
+          python .github/workflows/pdf-export-probe.py
+          rustc +nightly --edition 2024 --test "$env:RUNNER_TEMP/pdf-probe.rs" -o "$env:RUNNER_TEMP/pdf-probe.exe"
+          & "$env:RUNNER_TEMP/pdf-probe.exe" --nocapture
+      - name: Use normal test profile instead of size-optimized release std
+        shell: pwsh
+        run: Move-Item frust_app/.cargo/config.toml frust_app/.cargo/config.release.toml
       - name: Run PDF regression tests
         working-directory: frust_app
         run: cargo +nightly test --locked pdf_export_
