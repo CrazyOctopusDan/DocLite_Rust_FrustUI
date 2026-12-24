@@ -114,6 +114,13 @@ pub fn root(state: &mut State) -> impl View<State> {
         layers.push(any(scrim(&pal)));
         layers.push(any(dialog_layer(state, &pal, dialog)));
     }
+    // The window is created without OS decorations, so Windows draws no
+    // resize frame of its own. A transparent top layer turns presses within a
+    // few pixels of each edge/corner into the shell's BeginResize command.
+    let resizable = frust::use_context::<frust::WindowState>()
+        .map(|ws| !ws.maximized && !ws.fullscreen)
+        .unwrap_or(true);
+    layers.push(any(WindowResizeLayer { enabled: resizable }));
     let root = Stack(layers);
 
     let shortcuts_view = shortcuts(root)
@@ -157,6 +164,147 @@ pub fn root(state: &mut State) -> impl View<State> {
             }
         }),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Window resize frame (undecorated Windows window)
+// ---------------------------------------------------------------------------
+
+/// Thickness (logical px) of the invisible edge strips that begin a window
+/// resize, and the corner square where two edges meet.
+const WINDOW_RESIZE_BORDER: f64 = 5.0;
+const WINDOW_RESIZE_CORNER: f64 = 12.0;
+
+struct WindowResizeLayer {
+    enabled: bool,
+}
+
+struct WindowResizeWidget {
+    enabled: bool,
+    size: frust::kurbo::Size,
+}
+
+impl WindowResizeWidget {
+    fn edge_at(&self, x: f64, y: f64) -> Option<frust::ResizeEdge> {
+        if !self.enabled || self.size.width <= 0.0 || self.size.height <= 0.0 {
+            return None;
+        }
+        use frust::ResizeEdge;
+        let b = WINDOW_RESIZE_BORDER;
+        let c = WINDOW_RESIZE_CORNER;
+        let left = x <= b;
+        let right = x >= self.size.width - b;
+        let top = y <= b;
+        let bottom = y >= self.size.height - b;
+        if !(left || right || top || bottom) {
+            return None;
+        }
+        let near_left = x <= c;
+        let near_right = x >= self.size.width - c;
+        let near_top = y <= c;
+        let near_bottom = y >= self.size.height - c;
+        if (left && near_top) || (top && near_left) {
+            Some(ResizeEdge::NorthWest)
+        } else if (right && near_top) || (top && near_right) {
+            Some(ResizeEdge::NorthEast)
+        } else if (left && near_bottom) || (bottom && near_left) {
+            Some(ResizeEdge::SouthWest)
+        } else if (right && near_bottom) || (bottom && near_right) {
+            Some(ResizeEdge::SouthEast)
+        } else if left {
+            Some(ResizeEdge::West)
+        } else if right {
+            Some(ResizeEdge::East)
+        } else if top {
+            Some(ResizeEdge::North)
+        } else {
+            Some(ResizeEdge::South)
+        }
+    }
+
+    fn cursor_for(edge: frust::ResizeEdge) -> CursorIcon {
+        use frust::ResizeEdge;
+        match edge {
+            ResizeEdge::North | ResizeEdge::South => CursorIcon::RowResize,
+            _ => CursorIcon::ColResize,
+        }
+    }
+}
+
+impl<State: 'static> View<State> for WindowResizeLayer {
+    type Element = WindowResizeWidget;
+
+    fn build(&self, _ctx: &mut frust::authoring::BuildCtx<'_>) -> WindowResizeWidget {
+        WindowResizeWidget {
+            enabled: self.enabled,
+            size: frust::kurbo::Size::ZERO,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut WindowResizeWidget,
+        _ctx: &mut frust::authoring::BuildCtx<'_>,
+    ) -> frust::authoring::ChangeFlags {
+        element.enabled = self.enabled;
+        if prev.enabled != self.enabled {
+            frust::authoring::ChangeFlags::PAINT
+        } else {
+            frust::authoring::ChangeFlags::NONE
+        }
+    }
+}
+
+impl frust::authoring::Widget for WindowResizeWidget {
+    fn layout(
+        &mut self,
+        _ctx: &mut frust::authoring::LayoutCtx,
+        bc: &frust::authoring::BoxConstraints,
+    ) -> frust::kurbo::Size {
+        self.size = bc.max();
+        self.size
+    }
+
+    fn paint(
+        &mut self,
+        _ctx: &mut frust::authoring::PaintCtx,
+        _scene: &mut dyn frust::authoring::PaintScene,
+    ) {
+    }
+
+    fn event(
+        &mut self,
+        ctx: &mut frust::authoring::EventCtx,
+        event: &frust::authoring::InputEvent,
+    ) -> frust::authoring::EventResult {
+        use frust::authoring::{EventResult, InputEvent, PointerButton, PointerPhase};
+        let InputEvent::Pointer(pe) = event else {
+            return EventResult::Ignored;
+        };
+        let edge = self.edge_at(pe.position.x, pe.position.y);
+        match pe.phase {
+            PointerPhase::Move => {
+                if let Some(edge) = edge {
+                    ctx.set_cursor(Self::cursor_for(edge));
+                }
+                EventResult::Ignored
+            }
+            PointerPhase::Down if pe.button == PointerButton::Primary && edge.is_some() => {
+                push_window_command(WindowCommand::BeginResize(edge.unwrap()));
+                EventResult::Handled
+            }
+            _ => EventResult::Ignored,
+        }
+    }
+
+    fn semantics(&self, _ctx: &mut frust::authoring::SemanticsCtx) {}
+
+    fn hit_test_self(&self) -> bool {
+        true
+    }
+
+    fn visit_children(&self, _visitor: &mut dyn FnMut(&frust::authoring::ChildPod)) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -5661,8 +5809,17 @@ fn status_bar(state: &State, pal: &Palette) -> AnyView<State> {
     } else {
         format!("{}%", (doc.zoom * 100.0).round() as i32)
     };
-    let word_label = format!("{} {words}", t(lang, "字数"));
-    let char_label = format!("{} {chars}", t(lang, "字符数"));
+    let selection = state.selected_counts();
+    let (word_label, char_label) = match selection {
+        Some((sel_words, sel_chars)) => (
+            format!("{} {sel_words}", t(lang, "所选字数")),
+            format!("{} {sel_chars}", t(lang, "所选字符数")),
+        ),
+        None => (
+            format!("{} {words}", t(lang, "字数")),
+            format!("{} {chars}", t(lang, "字符数")),
+        ),
+    };
     let encoding = doc.meta.encoding.to_uppercase();
     let eol = doc.meta.eol.to_uppercase();
     let doc_count = state.docs.len();

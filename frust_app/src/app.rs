@@ -50,7 +50,7 @@ pub enum CompareSide {
     Render,
 }
 
-pub const APP_VERSION: &str = "0.54.2-f";
+pub const APP_VERSION: &str = "0.54.3-f";
 
 pub const SAMPLE_DOC: &str = r#"
 # 欢迎使用小文 Doc Lite
@@ -348,6 +348,36 @@ impl State {
     pub fn doc_mut(&mut self) -> &mut Doc {
         let i = self.active_index();
         &mut self.docs[i]
+    }
+
+    /// Word and character counts of the current text selection, if any.
+    /// Checks the active compare pane first, then falls back to the primary
+    /// editor and split secondary pane so a selection made in any visible
+    /// pane is reflected in the status bar.
+    pub fn selected_counts(&self) -> Option<(usize, usize)> {
+        let doc = self.doc();
+        let mut candidates: Vec<&frust_markdown_editor::EditorState> = Vec::new();
+        if self.view_mode == DocMode::Compare && self.compare_side == CompareSide::Render {
+            if let Some(m) = doc.mirror.as_ref() {
+                candidates.push(m);
+            }
+            candidates.push(&doc.editor);
+        } else {
+            candidates.push(&doc.editor);
+            if let Some(m) = doc.mirror.as_ref() {
+                candidates.push(m);
+            }
+        }
+        if let Some(s) = doc.split.as_ref() {
+            candidates.push(s);
+        }
+        candidates.into_iter().find_map(|ed| {
+            ed.selected_text().map(|text| {
+                let words = text.split_whitespace().count();
+                let chars = char_count_without_whitespace(&text);
+                (words, chars)
+            })
+        })
     }
 
     pub fn tr(&self, zh: &'static str) -> String {

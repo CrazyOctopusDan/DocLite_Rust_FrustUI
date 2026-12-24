@@ -222,6 +222,8 @@ fn en(zh: &str) -> Option<&'static str> {
         "编辑中" => "Editing",
         "字数" => "Words",
         "字符数" => "Characters",
+        "所选字数" => "Selected words",
+        "所选字符数" => "Selected characters",
         "边距" => "Margins",
         "分页状态" => "Paginated",
         "连续" => "Continuous",
