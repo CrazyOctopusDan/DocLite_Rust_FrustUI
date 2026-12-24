@@ -12,6 +12,7 @@
 use frust::authoring::scene::FontHandle;
 use frust::peniko::{Blob, FontData};
 use markdown_editor_core::fonts::Fonts;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 pub(crate) use markdown_editor_core::fonts::Face;
@@ -86,23 +87,46 @@ fn load_katex(name: &str) -> Option<&'static [u8]> {
     }
 }
 
-fn load_face(paths: &[String], index: u32) -> Option<(&'static [u8], u32)> {
+/// Reads a font file once per `effective()` call. Several faces (mono and
+/// mono-bold both prefer SimHei, for example) resolve to the same file; caching
+/// the leaked slice keeps one copy in memory instead of one per lookup.
+fn load_cached(
+    cache: &mut HashMap<String, &'static [u8]>,
+    path: &str,
+) -> Option<&'static [u8]> {
+    if let Some(bytes) = cache.get(path) {
+        return Some(*bytes);
+    }
+    if let Ok(bytes) = std::fs::read(path)
+        && bytes.len() > 1024
+    {
+        let leaked: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+        cache.insert(path.to_string(), leaked);
+        return Some(leaked);
+    }
+    None
+}
+
+fn load_face(
+    cache: &mut HashMap<String, &'static [u8]>,
+    paths: &[String],
+    index: u32,
+) -> Option<(&'static [u8], u32)> {
     for path in paths {
-        if let Ok(bytes) = std::fs::read(path)
-            && bytes.len() > 1024
-        {
-            return Some((Box::leak(bytes.into_boxed_slice()), index));
+        if let Some(bytes) = load_cached(cache, path) {
+            return Some((bytes, index));
         }
     }
     None
 }
 
-fn load_first(candidates: &[(String, &'static str)]) -> Option<(&'static [u8], &'static str)> {
+fn load_first(
+    cache: &mut HashMap<String, &'static [u8]>,
+    candidates: &[(String, &'static str)],
+) -> Option<(&'static [u8], &'static str)> {
     for (path, family) in candidates {
-        if let Ok(bytes) = std::fs::read(path)
-            && bytes.len() > 1024
-        {
-            return Some((Box::leak(bytes.into_boxed_slice()), family));
+        if let Some(bytes) = load_cached(cache, path) {
+            return Some((bytes, family));
         }
     }
     None
@@ -113,41 +137,54 @@ fn effective() -> &'static Effective {
     EFFECTIVE.get_or_init(|| {
         let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
         let font = |name: &str| format!("{dir}\\Fonts\\{name}");
+        let mut cache: HashMap<String, &'static [u8]> = HashMap::new();
 
-        let (regular, sans_family) = load_first(&[
-            (font("msyhl.ttc"), "Microsoft YaHei Light"),
-            (font("msyh.ttc"), "Microsoft YaHei"),
-            (font("Deng.ttf"), "DengXian"),
-            (font("simhei.ttf"), "SimHei"),
-            (font("segoeui.ttf"), "Segoe UI"),
-            (font("arial.ttf"), "Arial"),
-        ])
+        let (regular, sans_family) = load_first(
+            &mut cache,
+            &[
+                (font("msyhl.ttc"), "Microsoft YaHei Light"),
+                (font("msyh.ttc"), "Microsoft YaHei"),
+                (font("Deng.ttf"), "DengXian"),
+                (font("simhei.ttf"), "SimHei"),
+                (font("segoeui.ttf"), "Segoe UI"),
+                (font("arial.ttf"), "Arial"),
+            ],
+        )
         .expect("DocLite requires a system font in the Windows Fonts folder");
-        let bold = load_first(&[
-            (font("msyhbd.ttc"), "Microsoft YaHei"),
-            (font("Dengb.ttf"), "DengXian"),
-            (font("simhei.ttf"), "SimHei"),
-            (font("segoeuib.ttf"), "Segoe UI"),
-            (font("arialbd.ttf"), "Arial"),
-        ])
+        let bold = load_first(
+            &mut cache,
+            &[
+                (font("msyhbd.ttc"), "Microsoft YaHei"),
+                (font("Dengb.ttf"), "DengXian"),
+                (font("simhei.ttf"), "SimHei"),
+                (font("segoeuib.ttf"), "Segoe UI"),
+                (font("arialbd.ttf"), "Arial"),
+            ],
+        )
         .map_or(regular, |(bytes, _)| bytes);
         // The source mode and code blocks draw with the mono faces. Windows
         // ships no CJK monospace TTF that ab_glyph can parse (simsun is a
         // TTC), so use a CJK-capable TTF as well; Latin monospace system fonts
         // would render Chinese text as tofu.
-        let mono = load_first(&[
-            (font("simhei.ttf"), "SimHei"),
-            (font("Deng.ttf"), "DengXian"),
-            (font("consola.ttf"), "Consolas"),
-            (font("cour.ttf"), "Courier New"),
-        ])
+        let mono = load_first(
+            &mut cache,
+            &[
+                (font("simhei.ttf"), "SimHei"),
+                (font("Deng.ttf"), "DengXian"),
+                (font("consola.ttf"), "Consolas"),
+                (font("cour.ttf"), "Courier New"),
+            ],
+        )
         .map_or(regular, |(bytes, _)| bytes);
-        let mono_bold = load_first(&[
-            (font("simhei.ttf"), "SimHei"),
-            (font("Dengb.ttf"), "DengXian"),
-            (font("consolab.ttf"), "Consolas"),
-            (font("courbd.ttf"), "Courier New"),
-        ])
+        let mono_bold = load_first(
+            &mut cache,
+            &[
+                (font("simhei.ttf"), "SimHei"),
+                (font("Dengb.ttf"), "DengXian"),
+                (font("consolab.ttf"), "Consolas"),
+                (font("courbd.ttf"), "Courier New"),
+            ],
+        )
         .map_or(bold, |(bytes, _)| bytes);
 
         // Formula glyphs: Computer Modern via the KaTeX TTF files next to
@@ -156,11 +193,11 @@ fn effective() -> &'static Effective {
         // system Cambria fonts when the files are absent.
         let (math_bytes, math_index) = load_katex("KaTeX_Main-Regular.ttf")
             .map(|bytes| (bytes, 0))
-            .or_else(|| load_face(&[font("cambria.ttc")], 1))
-            .or_else(|| load_face(&[font("times.ttf")], 0))
+            .or_else(|| load_face(&mut cache, &[font("cambria.ttc")], 1))
+            .or_else(|| load_face(&mut cache, &[font("times.ttf")], 0))
             .unwrap_or((regular, 0));
         let math_italic = load_katex("KaTeX_Math-Italic.ttf").unwrap_or_else(|| {
-            load_face(&[font("cambriai.ttf"), font("timesi.ttf")], 0)
+            load_face(&mut cache, &[font("cambriai.ttf"), font("timesi.ttf")], 0)
                 .map_or(regular, |(bytes, _)| bytes)
         });
         let math_big = load_katex("KaTeX_Size2-Regular.ttf").unwrap_or(math_bytes);
@@ -198,8 +235,12 @@ pub(crate) fn shared() -> &'static Arc<Fonts> {
     SHARED.get_or_init(|| {
         let eff = effective();
         let fonts = eff.fonts;
+        // Frust's own text fields only ask for the sans UI stack
+        // (`Microsoft YaHei` Light + Bold). Mono and math faces are drawn via
+        // the shared `FontHandle` below, so registering them as app fonts
+        // would keep a second full copy of SimHei / KaTeX for nothing.
         let mut registered: Vec<usize> = Vec::new();
-        for bytes in fonts {
+        for bytes in [fonts[0], fonts[1]] {
             let key = bytes.as_ptr() as usize;
             if !registered.contains(&key) {
                 registered.push(key);

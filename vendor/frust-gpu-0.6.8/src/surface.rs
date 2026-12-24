@@ -54,9 +54,10 @@ pub const SURFACE_FORMATS: [wgpu::TextureFormat; 2] = [
 ];
 
 /// How many frames the swapchain may have in flight before `get_current_texture`
-/// blocks. Two is wgpu's own default and the value every frust surface has
-/// shipped with: one frame being presented while the next is recorded.
-const DESIRED_MAXIMUM_FRAME_LATENCY: u32 = 2;
+/// blocks. One frame in flight makes DX12's flip-model swapchain allocate two
+/// buffers instead of three, saving a full-screen surface on integrated GPUs
+/// while still presenting every frame through the Fifo queue.
+const DESIRED_MAXIMUM_FRAME_LATENCY: u32 = 1;
 
 /// What a caller wants of the surface's alpha, expressed without naming a
 /// `wgpu` type — the public, platform-independent request a shell makes.

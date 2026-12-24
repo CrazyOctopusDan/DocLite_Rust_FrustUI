@@ -583,10 +583,19 @@ async fn create_device(
         requested_optional_features(),
     );
 
+    const MIB: u64 = 1024 * 1024;
     let descriptor = wgpu::DeviceDescriptor {
         label: Some(&options.device_label),
         required_features,
         required_limits,
+        // The default (`Performance`) asks the DX12 allocator for 128 MiB
+        // device slabs and 64 MiB host slabs. On integrated GPUs those are
+        // system RAM, so a desktop UI process pays 192 MiB before drawing its
+        // first frame. 4–8 MiB slabs keep the same suballocation while
+        // reserving only what the live resources need.
+        memory_hints: wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: (4 * MIB)..(8 * MIB),
+        },
         ..Default::default()
     };
     let (device, queue, hwbuffer_import) = open_device(&adapter, &caps, &descriptor).await?;

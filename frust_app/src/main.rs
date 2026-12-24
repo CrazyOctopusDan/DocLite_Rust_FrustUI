@@ -175,12 +175,17 @@ fn main() {
         // SAFETY: single-threaded, before the window/renderer threads start.
         unsafe { std::env::set_var("WGPU_BACKEND", "dx12") };
     }
-    // Menus, ribbon and dialogs use Microsoft YaHei Light; the rendered /
-    // preview document uses Microsoft YaHei (registered by the editor).
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
-    if let Ok(bytes) = std::fs::read(format!("{windir}\\Fonts\\msyhl.ttc")) {
-        frust::register_app_fonts(bytes);
+    // The engine's desktop tier defaults to two 2048² RGBA atlas layers (32 MiB
+    // GPU + system RAM). A 1024² layer still covers a full A4 content column
+    // at 150% scaling, and the kernel keeps 8 layers of headroom; power users
+    // can still override the official knob explicitly.
+    if std::env::var_os("FRUST_ENGINE_ATLAS_SIZE").is_none() {
+        // SAFETY: single-threaded, before the renderer creates its atlas.
+        unsafe { std::env::set_var("FRUST_ENGINE_ATLAS_SIZE", "1024x1024") };
     }
+    // `register_system_fonts` registers the UI faces (Microsoft YaHei Light /
+    // Bold) with Frust before the shell starts, so the same bytes are not read
+    // and registered a second time here.
     frust_markdown_editor::register_system_fonts();
 
     // Intentionally no explicit AppUserModelID: this unpackaged Win32 app
