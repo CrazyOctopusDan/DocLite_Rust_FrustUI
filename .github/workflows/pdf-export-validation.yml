@@ -1,0 +1,22 @@
+name: PDF export validation
+on:
+  push:
+    branches: [validation/pdf-export-windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install upstream toolchain
+        shell: pwsh
+        run: rustup toolchain install nightly --profile minimal
+      - name: Run PDF regression tests
+        working-directory: frust_app
+        run: cargo +nightly test --locked pdf_export_
+      - name: Test actual installed browser PDF export
+        working-directory: frust_app
+        run: cargo +nightly test --locked pdf_via_edge_works
