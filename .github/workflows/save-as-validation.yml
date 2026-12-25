@@ -1,0 +1,26 @@
+name: Save As validation
+on:
+  push:
+    branches: [validation/save-as-windows]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+      - name: Prepare regular test profile in this checkout only
+        shell: pwsh
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          Move-Item frust_app/.cargo/config.toml frust_app/.cargo/config.release.toml
+      - name: Demonstrate the original same-tab encoding change
+        run: python .github/workflows/save-as-probe.py baseline
+      - name: Run project tests on the exact candidate source
+        working-directory: frust_app
+        run: cargo +nightly test --locked -- --nocapture
+      - name: Exercise Save As, tab context menu, Ctrl+S and first save with a scripted file choice
+        run: python .github/workflows/save-as-probe.py candidate
