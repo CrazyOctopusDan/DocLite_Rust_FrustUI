@@ -19,3 +19,26 @@ jobs:
           Move-Item frust_app/.cargo/config.toml frust_app/.cargo/config.release.toml
       - name: Reproduce stale-tab overwrite on upstream with scripted file selection
         run: python .github/workflows/open-probe.py baseline scripted
+      - name: Check the candidate tree and use its one changed file
+        shell: pwsh
+        run: |
+          $candidate = 'cf98e030f93aff7d44e0fe0ec1940d65f3c39f73'
+          git fetch --no-tags --depth=1 origin $candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate fetch failed' }
+          $changed = git diff --name-only 8df89e55481f062a47bc0df9e105ccf1b50ea1c9 $candidate
+          if (($changed -join ',') -ne 'frust_app/src/app.rs') { throw 'Unexpected changes' }
+          git restore --source=$candidate --worktree -- frust_app/src/app.rs
+          git diff --exit-code $candidate -- frust_app/src vendor
+          if ($LASTEXITCODE -ne 0) { throw 'Source mismatch' }
+          git show -s --format="Candidate %H %s" $candidate
+      - name: Run the candidate project suite
+        working-directory: frust_app
+        run: cargo +nightly test --locked -- --nocapture
+      - name: Verify both selection orders and consecutive saves with scripted file selection
+        run: python .github/workflows/open-probe.py candidate scripted
+      - name: Reproduce on upstream with the native Windows Open dialog
+        timeout-minutes: 2
+        run: python .github/workflows/open-probe.py baseline native
+      - name: Verify the candidate using the native Windows Open dialog
+        timeout-minutes: 2
+        run: python .github/workflows/open-probe.py candidate native

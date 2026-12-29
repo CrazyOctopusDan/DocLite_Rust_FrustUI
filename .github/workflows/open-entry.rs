@@ -7,12 +7,31 @@ mod open_entry_validation {
     const BASELINE: bool = VALIDATION_BASELINE;
     const NATIVE: bool = VALIDATION_NATIVE;
 
+    fn temp_root() -> PathBuf {
+        std::env::var_os("RUNNER_TEMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+    }
+
     fn select(state: &mut State, paths: &[&PathBuf]) {
         let mut helper = if NATIVE {
-            let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(55));
+                eprintln!("Timed out while testing the native file picker");
+                std::process::exit(2);
+            });
+            let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
                 .join(".github/workflows/open-dialog.py");
-            Some(std::process::Command::new("python").arg(script)
-                .arg(std::process::id().to_string()).args(paths).spawn().unwrap())
+            Some(
+                std::process::Command::new("python")
+                    .arg(script)
+                    .arg(std::process::id().to_string())
+                    .args(paths)
+                    .spawn()
+                    .unwrap(),
+            )
         } else {
             CHOICES.set(Some(paths.iter().map(|p| (*p).clone()).collect()));
             None
@@ -21,19 +40,37 @@ mod open_entry_validation {
         if let Some(child) = helper.as_mut() {
             assert!(child.wait().unwrap().success());
         }
-        println!("selected {:?}, tabs={:?}, active id={}", paths,
-            state.docs.iter().map(|d| (&d.path, d.id, d.is_dirty())).collect::<Vec<_>>(), state.doc().id);
+        println!(
+            "selected {:?}, tabs={:?}, active id={}",
+            paths,
+            state
+                .docs
+                .iter()
+                .map(|d| (&d.path, d.id, d.is_dirty()))
+                .collect::<Vec<_>>(),
+            state.doc().id
+        );
     }
 
     fn edit(state: &mut State, text: &str) {
-        state.doc_mut().editor.execute(Command::InsertText(text.into()));
+        state
+            .doc_mut()
+            .editor
+            .execute(Command::InsertText(text.into()));
         assert!(state.doc().is_dirty());
     }
 
     #[test]
     fn verify_open_entry() {
-        println!("baseline={BASELINE} native_picker={NATIVE} os={} arch={}", std::env::consts::OS, std::env::consts::ARCH);
-        let dir = std::env::temp_dir().join(format!("doclite-entry-{}-{BASELINE}-{NATIVE}", std::process::id()));
+        println!(
+            "baseline={BASELINE} native_picker={NATIVE} os={} arch={}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        let dir = temp_root().join(format!(
+            "doclite-entry-{}-{BASELINE}-{NATIVE}",
+            std::process::id()
+        ));
         fs::create_dir(&dir).unwrap();
         let file = dir.join("甲.md");
         fs::write(&file, b"base\n").unwrap();
@@ -74,9 +111,14 @@ mod open_entry_validation {
 
     #[test]
     fn verify_mixed_selection() {
-        if BASELINE { return; }
+        if BASELINE {
+            return;
+        }
         for reverse in [false, true] {
-            let dir = std::env::temp_dir().join(format!("doclite-mixed-{}-{NATIVE}-{reverse}", std::process::id()));
+            let dir = temp_root().join(format!(
+                "doclite-mixed-{}-{NATIVE}-{reverse}",
+                std::process::id()
+            ));
             fs::create_dir(&dir).unwrap();
             let a = dir.join("甲.md");
             let b = dir.join("乙.md");
@@ -87,17 +129,26 @@ mod open_entry_validation {
             let id = s.doc().id;
             edit(&mut s, "unsaved-");
             let edited = s.doc().markdown();
-            let choices = if reverse { [&b,&a] } else { [&a,&b] };
+            let choices = if reverse { [&b, &a] } else { [&a, &b] };
             select(&mut s, &choices);
             assert_eq!(s.docs.len(), 2);
             let original = &s.docs[s.doc_index_by_id(id).unwrap()];
             assert_eq!(original.path.as_ref(), Some(&a));
             assert_eq!(original.markdown(), edited);
             assert!(original.is_dirty());
-            assert_eq!(s.docs.iter().find(|d| d.path.as_ref() == Some(&b)).unwrap().markdown(), "beta\n");
+            assert_eq!(
+                s.docs
+                    .iter()
+                    .find(|d| d.path.as_ref() == Some(&b))
+                    .unwrap()
+                    .markdown(),
+                "beta\n"
+            );
             assert_eq!(fs::read(&a).unwrap(), b"alpha\n");
             assert_eq!(fs::read(&b).unwrap(), b"beta\n");
-            println!("mixed selection reverse={reverse} preserved dirty tab and opened the other file once");
+            println!(
+                "mixed selection reverse={reverse} preserved dirty tab and opened the other file once"
+            );
             fs::remove_dir_all(dir).unwrap();
         }
     }
