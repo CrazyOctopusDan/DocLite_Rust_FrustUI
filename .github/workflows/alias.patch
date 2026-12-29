@@ -1,0 +1,97 @@
+diff --git a/frust_app/src/app.rs b/frust_app/src/app.rs
+index db017fda063126a4696388c5beb78e40945a6880..1c22262806d8cb797ee365e749c5cb9e86f71379 100644
+--- a/frust_app/src/app.rs
++++ b/frust_app/src/app.rs
+@@ -11 +11 @@ use std::collections::HashMap;
+-use std::path::PathBuf;
++use std::path::{Path, PathBuf};
+@@ -503,0 +504,18 @@ impl State {
++    fn doc_index_by_path(&self, path: &Path) -> Option<usize> {
++        // Exact matches also work when a file has been removed or is inaccessible.
++        let exact = self
++            .docs
++            .iter()
++            .position(|d| d.path.as_deref() == Some(path));
++        if exact.is_some() || self.docs.iter().all(|d| d.path.is_none()) {
++            return exact;
++        }
++
++        // Resolve aliases only for comparison. Keep the original path for display and saves.
++        let target = std::fs::canonicalize(path).ok()?;
++        self.docs.iter().enumerate().find_map(|(i, doc)| {
++            let open = std::fs::canonicalize(doc.path.as_ref()?).ok()?;
++            (open == target).then_some(i)
++        })
++    }
++
+@@ -1018 +1036 @@ impl State {
+-        if let Some(i) = self.docs.iter().position(|doc| doc.path.as_ref() == Some(&path)) {
++        if let Some(i) = self.doc_index_by_path(&path) {
+@@ -2488,0 +2507,67 @@ mod open_tests {
++    fn assert_reopens_dirty_tab(state: &mut State, alias: PathBuf) {
++        let original = state.doc().path.clone().unwrap();
++        let id = state.doc().id;
++        state
++            .doc_mut()
++            .editor
++            .execute(Command::InsertText("draft-".into()));
++        state.open_path(alias);
++        assert_eq!(state.docs.len(), 1);
++        assert_eq!(state.doc().id, id);
++        assert_eq!(
++            state.doc().path.as_ref().unwrap().as_os_str(),
++            original.as_os_str()
++        );
++        assert_eq!(state.doc().markdown(), "draft-base\n");
++        assert!(state.doc().is_dirty());
++        assert!(state.doc().editor.can_undo());
++        assert_eq!(fs::read(&original).unwrap(), b"base\n");
++        assert!(state.save());
++        assert_eq!(fs::read(&original).unwrap(), b"draft-base\n");
++    }
++
++    #[test]
++    fn reopening_through_parent_directory_keeps_the_original_tab() {
++        let (mut state, dir, _) = open_fixture("parent");
++        fs::create_dir(dir.join("sub")).unwrap();
++        assert_reopens_dirty_tab(&mut state, dir.join("sub/.././甲.md"));
++        fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[cfg(windows)]
++    #[test]
++    fn reopening_with_different_case_reuses_the_tab_on_case_insensitive_volumes() {
++        let (mut state, dir, path) = open_fixture("case");
++        let alias = path.with_extension("MD");
++        if alias.try_exists().unwrap() {
++            assert_reopens_dirty_tab(&mut state, alias);
++        } else {
++            // On a case-sensitive volume the other spelling names a different file.
++            fs::write(&alias, b"other\n").unwrap();
++            state.open_path(alias);
++            assert_eq!(state.docs.len(), 2);
++            assert_eq!(state.doc().markdown(), "other\n");
++        }
++        fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn missing_files_match_only_the_original_path() {
++        let (mut state, dir, path) = open_fixture("missing");
++        let id = state.doc().id;
++        state.write_replaced("unsaved\n".into());
++        fs::remove_file(&path).unwrap();
++        state.new_blank();
++        let blank = state.doc().id;
++        state.open_path(dir.join("another-missing.md"));
++        assert_eq!(state.doc().id, blank);
++        state.open_path(path.clone());
++        assert_eq!(state.doc().id, id);
++        assert!(state.doc().is_dirty());
++        assert_eq!(state.doc().markdown(), "unsaved\n");
++        assert!(!path.exists());
++        assert!(state.save());
++        assert_eq!(fs::read(&path).unwrap(), b"unsaved\n");
++        fs::remove_dir_all(dir).unwrap();
++    }
++

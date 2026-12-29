@@ -10,6 +10,10 @@ baseline = sys.argv[1] == "baseline"
 native = sys.argv[2] == "native"
 source = subprocess.check_output(["git", "show", f"{base}:{app.as_posix()}"]) if baseline else original
 source = source.decode("utf-8").replace("\r\n", "\n")
+if not baseline:
+    dispatch = "self.open_paths(paths);"
+    assert source.count(dispatch) == 1
+    source = source.replace(dispatch, 'println!("picker returned {paths:?}"); ' + dispatch)
 if not native:
     start = source.index("rfd::FileDialog::new()", source.index("pub fn open_files("))
     end = source.index(".pick_files()", start) + len(".pick_files()")

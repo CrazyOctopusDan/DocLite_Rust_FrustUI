@@ -109,6 +109,72 @@ mod open_entry_validation {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn verify_alias_entry() {
+        if BASELINE {
+            return;
+        }
+        let dir = temp_root().join(format!("doclite-alias-{}-{NATIVE}", std::process::id()));
+        let sub = dir.join("sub");
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(&sub).unwrap();
+        let file = dir.join("MixedCase.md");
+        fs::write(&file, b"base\n").unwrap();
+        let case = dir.join("mIXEDcASE.MD");
+        assert!(
+            case.is_file(),
+            "runner must support case-insensitive lookup"
+        );
+        let mut aliases = vec![
+            ("case", case),
+            ("parent", sub.join("..").join("MixedCase.md")),
+        ];
+        let link = dir.join("link.md");
+        match std::os::windows::fs::symlink_file(&file, &link) {
+            Ok(()) => aliases.push(("symlink", link)),
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 50 | 1314)) => {
+                println!("symlink skipped: {e}");
+            }
+            Err(e) => panic!("cannot create symlink: {e}"),
+        }
+
+        let mut s = DocLite.init();
+        s.open_path(file.clone());
+        let id = s.doc().id;
+        edit(&mut s, "draft-");
+        s.new_blank();
+        let blank = s.doc().id;
+        assert_ne!(blank, id);
+        for (kind, alias) in &aliases {
+            assert_ne!(alias.as_os_str(), file.as_os_str());
+            assert_eq!(
+                fs::canonicalize(alias).unwrap(),
+                fs::canonicalize(&file).unwrap()
+            );
+            s.activate(s.doc_index_by_id(blank).unwrap());
+            println!("native_picker={NATIVE} {kind} requested={alias:?} original={file:?}");
+            select(&mut s, &[alias]);
+            assert_eq!(s.docs.len(), 2, "one document plus the blank tab");
+            assert_eq!(s.doc().id, id);
+            assert_eq!(s.doc().path.as_ref().unwrap().as_os_str(), file.as_os_str());
+            assert!(s.doc().is_dirty());
+            assert!(s.doc().editor.can_undo());
+            assert_eq!(s.doc().markdown(), "draft-base\n");
+            assert_eq!(fs::read(&file).unwrap(), b"base\n");
+            println!("{kind} preserved id={id}, raw path, dirty text, undo and disk bytes");
+        }
+        assert!(s.save());
+        assert!(!s.doc().is_dirty());
+        assert_eq!(s.doc().path.as_ref().unwrap().as_os_str(), file.as_os_str());
+        assert_eq!(fs::read(&file).unwrap(), b"draft-base\n");
+        for (_, alias) in &aliases {
+            assert_eq!(fs::read(alias).unwrap(), b"draft-base\n");
+        }
+        println!("saved draft-base through original path, verified all aliases");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn verify_mixed_selection() {
         if BASELINE {
