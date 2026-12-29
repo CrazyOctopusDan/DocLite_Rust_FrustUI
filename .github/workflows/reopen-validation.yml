@@ -1,0 +1,21 @@
+name: Reopen tab validation
+on:
+  push:
+    branches: [validation/reopen-tab-windows]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+      - name: Prepare regular test profile in this checkout only
+        shell: pwsh
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          Move-Item frust_app/.cargo/config.toml frust_app/.cargo/config.release.toml
+      - name: Reproduce stale-tab overwrite on upstream with scripted file selection
+        run: python .github/workflows/open-probe.py baseline scripted
